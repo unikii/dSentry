@@ -184,7 +184,7 @@ export function AlertsPage() {
         }
       >
         <RefreshButton onRefresh={load} disabled={items === null && loadError === null} label={t("alerts.refresh")} />
-        <Button onClick={() => setAddOpen(true)}>
+        <Button onClick={() => { setType(envs?.smtp_enabled ? "email" : "discord"); setAddOpen(true); }}>
           <Plus className="size-4" /> {t("alerts.add")}
         </Button>
       </PageHeader>
@@ -213,14 +213,9 @@ export function AlertsPage() {
           icon={Bell}
           title={t("alerts.emptyTitle")}
           description={t("alerts.emptyDesc")}
-          action={
-            <Button onClick={() => setAddOpen(true)}>
-              <Plus className="size-4" /> {t("alerts.add")}
-            </Button>
-          }
         />
       ) : (
-        <div className="stagger flex flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3">
           {items.map((n) => {
             const meta = ALERT_TYPES[n.alert_type];
             const isEmail = n.alert_type === "email";
@@ -243,19 +238,8 @@ export function AlertsPage() {
             return (
               <div
                 key={n.id}
-                className={cn(
-                  "panel panel-hover group relative flex flex-wrap items-start gap-4 overflow-hidden p-4 sm:items-center sm:p-5",
-                  n.enabled && "border-success/25",
-                )}
+                className="panel flex flex-wrap items-start gap-4 p-5 sm:items-center"
               >
-                <span
-                  className={cn(
-                    "absolute inset-y-3 left-0 w-[2px] rounded-full transition-opacity",
-                    n.enabled ? "bg-success shadow-[0_0_12px_var(--success)] opacity-80" : "bg-border opacity-0",
-                  )}
-                  aria-hidden
-                />
-
                 <span className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl border", tone)}>
                   <Icon className="size-5" strokeWidth={1.7} />
                 </span>
@@ -271,15 +255,15 @@ export function AlertsPage() {
                         <span className="status-dot" /> {t("alerts.enabled")}
                       </Badge>
                     ) : (
-                      <span className="text-muted-foreground/60 font-mono text-[9px] tracking-[0.12em] uppercase">
+                      <span className="text-muted-foreground text-xs">
                         {t("alerts.disabled")}
                       </span>
                     )}
                   </div>
-                  <p className="text-muted-foreground mt-1.5 truncate font-mono text-[11px]" title={n.alert_target}>
+                  <p className="text-muted-foreground mt-1.5 truncate font-mono text-xs" title={n.alert_target}>
                     {n.alert_target}
                   </p>
-                  <p className="text-muted-foreground/65 mt-0.5 text-[11px]">{t("alerts.added", { when: formatRelative(n.add_at) })}</p>
+                  <p className="text-muted-foreground mt-1 text-xs">{t("alerts.added", { when: formatRelative(n.add_at) })}</p>
                 </div>
 
                 <div className="flex w-full items-center justify-end gap-1.5 border-t border-border/40 pt-3 sm:w-auto sm:border-0 sm:pt-0">
@@ -291,7 +275,7 @@ export function AlertsPage() {
                         aria-label={t("alerts.testAria")}
                         disabled={isRowBusy}
                         onClick={() => void sendTest(n)}
-                        className="opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-60 sm:group-hover:opacity-100"
+
                       >
                         {rowBusy === "test" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
                       </Button>
@@ -349,14 +333,14 @@ export function AlertsPage() {
         }}
       >
         <DialogContent>
-          <DialogHeader>
+          <DialogHeader className="pr-5">
             <DialogTitle>{t("alerts.addTitle")}</DialogTitle>
             <DialogDescription>
               {t("alerts.addDesc", { max: MAX_ENABLED_ALERTS })}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={submitAdd} className="flex flex-col gap-3">
-            <div className="grid gap-1.5">
+          <form onSubmit={submitAdd} className="flex flex-col gap-5">
+            <div className="grid gap-2">
               <Label htmlFor="alert-type">{t("alerts.typeLabel")}</Label>
               <Select value={type} onValueChange={setType}>
                 <SelectTrigger id="alert-type" className="w-full">

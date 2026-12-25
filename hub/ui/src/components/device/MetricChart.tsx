@@ -75,10 +75,10 @@ export function MetricChart({
   };
 
   return (
-    <div className="border-border/55 bg-card/40 tnum rounded-2xl border p-4 backdrop-blur-sm">
+    <div className="panel p-4">
       <div className="mb-3 flex items-center justify-between gap-2">
         <p className="mono-label text-muted-foreground">
-          <span className="bg-primary mr-2 inline-block size-1.5 rounded-full align-middle" />
+          <span style={{background:color}} className="mr-2 inline-block size-1.5 rounded-full align-middle" />
           {title}
         </p>
         {data.length > 0 && !loading && (
@@ -131,9 +131,9 @@ export function MetricChart({
               strokeWidth={2}
               fill={`url(#${gradientId})`}
               fillOpacity={1}
-              dot={false}
+              dot={data.length === 1}
               activeDot={{ r: 4, fill: "var(--background)", stroke: color, strokeWidth: 2 }}
-              animationDuration={400}
+              isAnimationActive={false}
             />
           </AreaChart>
         </ResponsiveContainer>

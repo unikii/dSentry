@@ -455,3 +455,53 @@ async def get_device_metrics(
         raise
 
 
+
+
+async def get_fleet_temperatures(db: Connection, user_id: int, period: str) -> list[dict]:
+    """Compare the average drive temperature to the hottest individual reading.
+
+    Each reporting drive has equal weight regardless of its push frequency.
+    Query peaks separately so a short spike survives longer chart intervals.
+    """
+    cursor = await db.execute("SELECT id FROM device WHERE user_id = ? AND archived = 0", (user_id,))
+    ids = [str(row[0]) for row in await cursor.fetchall()]
+    if not ids:
+        return []
+
+    step, count = {"24h": (1800, 48), "7d": (10800, 56), "30d": (43200, 60)}[period]
+    end = int(_time.time())
+    start = end - (count - 1) * step
+    averages: dict[int, list[float]] = {t: [] for t in range(start, end + 1, step)}
+    peaks: dict[int, float] = {}
+
+    # Bound selector length and VM response size independently of the node limit.
+    for offset in range(0, len(ids), 200):
+        batch = ids[offset:offset + 200]
+        selector = 'device_metric_temperature_celsius{device_id=~"' + "|".join(batch) + '"}'
+        window = f"{selector}[{step}s]"
+        means, maxima = await asyncio.gather(
+            vm_query_range(f"avg_over_time({window})", start, end, f"{step}s"),
+            vm_query_range(f"max_over_time({window})", start, end, f"{step}s"),
+        )
+        for is_peak, results in ((False, means), (True, maxima)):
+            for series in results:
+                if series.get("metric", {}).get("device_id") not in batch:
+                    continue
+                for pair in series.get("values", []):
+                    value = _pair_value(pair)
+                    if value is None or pair[0] not in averages:
+                        continue
+                    ts = pair[0]
+                    if is_peak:
+                        peaks[ts] = max(peaks.get(ts, value), value)
+                    else:
+                        averages[ts].append(value)
+
+    return [
+        {
+            "time": ts,
+            "average": round(sum(values) / len(values), 1) if values else None,
+            "highest": peaks.get(ts),
+        }
+        for ts, values in averages.items()
+    ]

@@ -3,8 +3,8 @@ import { ThemeContext, type Theme } from "@/context/theme-context";
 
 const THEME_KEY = "dsentry.theme";
 const THEME_COLORS: Record<"light" | "dark", string> = {
-  light: "#f1f5f9",
-  dark: "#080d17",
+  light: "#f6f7fa",
+  dark: "#0c1422",
 };
 
 /**

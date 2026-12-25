@@ -387,6 +387,55 @@ export type DeviceSpeedPayload = {
 };
 
 /**
+ * DeviceSummary
+ */
+export type DeviceSummary = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Capacity Bytes
+     */
+    capacity_bytes: number;
+    /**
+     * Healthy
+     */
+    healthy: number;
+    /**
+     * Warning
+     */
+    warning: number;
+    /**
+     * Critical
+     */
+    critical: number;
+    /**
+     * Unknown
+     */
+    unknown: number;
+};
+
+/**
+ * DeviceSummaryResp
+ */
+export type DeviceSummaryResp = {
+    /**
+     * Status
+     */
+    status?: number;
+    /**
+     * Message
+     */
+    message?: string;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    payload?: DeviceSummary | null;
+};
+
+/**
  * DeviceUpdateRequest
  */
 export type DeviceUpdateRequest = {
@@ -1089,6 +1138,46 @@ export type RegisterNodeRequest = {
      * Host Os
      */
     host_os?: string | null;
+};
+
+/**
+ * TemperatureHistory
+ */
+export type TemperatureHistory = {
+    /**
+     * Status
+     */
+    status?: number;
+    /**
+     * Message
+     */
+    message?: string;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    /**
+     * Payload
+     */
+    payload?: Array<TemperaturePoint> | null;
+};
+
+/**
+ * TemperaturePoint
+ */
+export type TemperaturePoint = {
+    /**
+     * Time
+     */
+    time: number;
+    /**
+     * Average
+     */
+    average: number | null;
+    /**
+     * Highest
+     */
+    highest: number | null;
 };
 
 /**
@@ -1795,9 +1884,13 @@ export type ListDevicesData = {
         /**
          * Keyword
          *
-         * Search model name or tags
+         * Search model, serial number, path or tags
          */
         keyword?: string | null;
+        /**
+         * Health
+         */
+        health?: 'healthy' | 'warning' | 'critical' | 'unknown' | 'attention' | null;
         /**
          * Sort By
          */
@@ -1827,6 +1920,52 @@ export type ListDevicesResponses = {
 };
 
 export type ListDevicesResponse = ListDevicesResponses[keyof ListDevicesResponses];
+
+export type GetDeviceSummaryData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/devices/summary';
+};
+
+export type GetDeviceSummaryResponses = {
+    /**
+     * Successful Response
+     */
+    200: DeviceSummaryResp;
+};
+
+export type GetDeviceSummaryResponse = GetDeviceSummaryResponses[keyof GetDeviceSummaryResponses];
+
+export type GetFleetTemperaturesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Period
+         */
+        period?: '24h' | '7d' | '30d';
+    };
+    url: '/devices/temperatures';
+};
+
+export type GetFleetTemperaturesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetFleetTemperaturesError = GetFleetTemperaturesErrors[keyof GetFleetTemperaturesErrors];
+
+export type GetFleetTemperaturesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TemperatureHistory;
+};
+
+export type GetFleetTemperaturesResponse = GetFleetTemperaturesResponses[keyof GetFleetTemperaturesResponses];
 
 export type ArchiveDeviceData = {
     body?: never;

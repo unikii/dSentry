@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 
 from app.constants import MAX_KEYWORD_LENGTH
@@ -8,12 +10,15 @@ from app.models.event import EventResponse
 from app.models.device import (
     DeviceMetricsPayload,
     DeviceResponse,
+    DeviceSummary,
+    TemperaturePoint,
     DeviceUpdateRequest,
     RawDetail,
     RawListItem,
 )
 from app.services.device import (
     delete_device,
+    device_summary,
     get_device,
     get_device_events,
     get_device_raw,
@@ -21,7 +26,7 @@ from app.services.device import (
     list_devices,
     update_device,
 )
-from app.services.metrics_store import get_device_metrics
+from app.services.metrics_store import get_device_metrics, get_fleet_temperatures
 from app.services.vendor_guess import guess_vendor
 from app.utils import page_count, parse_json_array, parse_json_object, parse_ts
 
@@ -64,7 +69,8 @@ async def get_devices(
     node_id: int | None = Query(None),
     device_type: str | None = Query(None),
     archived: bool | None = Query(None),
-    keyword: str | None = Query(None, max_length=MAX_KEYWORD_LENGTH, description="Search model name or tags"),
+    keyword: str | None = Query(None, max_length=MAX_KEYWORD_LENGTH, description="Search model, serial number, path or tags"),
+    health: Literal["healthy", "warning", "critical", "unknown", "attention"] | None = Query(None),
     sort_by: str = Query("reg_at"),
     sort_order: str = Query("desc"),
     user_id: int = Depends(get_current_user),
@@ -73,7 +79,7 @@ async def get_devices(
     devices, total = await list_devices(
         db, user_id, plimit, pnum, node_id,
         device_type=device_type, archived=archived, keyword=keyword,
-        sort_by=sort_by, sort_order=sort_order,
+        sort_by=sort_by, sort_order=sort_order, health=health,
     )
     pages = page_count(total, plimit)
 
@@ -86,6 +92,27 @@ async def get_devices(
             pages=pages,
         )
     )
+
+
+@router.get("/summary", response_model=NamedResp("DeviceSummaryResp", DeviceSummary), operation_id="get_device_summary")
+async def get_device_summary(user_id: int = Depends(get_current_user), db=Depends(get_db)):
+    return APIResponse.ok(await device_summary(db, user_id))
+
+
+@router.get(
+    "/temperatures",
+    response_model=NamedResp("TemperatureHistory", list[TemperaturePoint]),
+    operation_id="get_fleet_temperatures",
+)
+async def fleet_temperatures(
+    period: Literal["24h", "7d", "30d"] = Query("24h"),
+    user_id: int = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    try:
+        return APIResponse.ok(await get_fleet_temperatures(db, user_id, period))
+    except MetricsQueryError:
+        return APIResponse.fail("Metrics backend unavailable", status=1)
 
 
 @router.get("/{device_id}", response_model=NamedResp("Device", DeviceResponse), operation_id="get_device")

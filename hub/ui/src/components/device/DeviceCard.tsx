@@ -1,16 +1,13 @@
-import { useState } from "react";
 import { Archive, ArchiveRestore, CalendarDays, Server } from "lucide-react";
-import { archiveDevice, unarchiveDevice, type DeviceResponse } from "@/client";
-import { SmartBadge } from "@/components/SmartBadge";
+import type { DeviceResponse } from "@/client";
+import { DeviceHealth } from "./DeviceHealth";
 import { TagEditor } from "@/components/TagEditor";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useLanguage } from "@/context/lang-context";
-import { unwrap } from "@/lib/api";
 import { saveDeviceTags } from "@/lib/device-tags";
 import { deviceTypeMeta } from "@/lib/constants";
 import { formatBytes, formatDate } from "@/lib/format";
-import { toastError } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { DriveGlyph } from "./DriveGlyph";
 
@@ -19,7 +16,8 @@ interface DeviceCardProps {
   nodeName?: string;
   onOpen: (device: DeviceResponse) => void;
   onChanged: (device: DeviceResponse) => void;
-  onArchived: (id: number) => void;
+  onArchive: (d: DeviceResponse) => void;
+  archiving: boolean;
 }
 
 function DataField({
@@ -37,42 +35,24 @@ function DataField({
 }) {
   return (
     <div className="min-w-0">
-      <p className="mono-label text-muted-foreground/65 mb-1 flex items-center gap-1">
+      <p className="mono-label text-muted-foreground mb-1 flex items-center gap-1">
         {icon}
         {label}
       </p>
-      <p className={cn("truncate text-[12px] leading-snug", mono && "font-mono text-[11px]")} title={title}>
+      <p className={cn("truncate text-[13px] leading-snug", mono && "font-mono text-xs")} title={title}>
         {value}
       </p>
     </div>
   );
 }
 
-export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: DeviceCardProps) {
+export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchive, archiving }: DeviceCardProps) {
   const { t } = useLanguage();
-  const [archiving, setArchiving] = useState(false);
   const meta = deviceTypeMeta(device.device_type);
   const hasEvent = !!device.last_event_at;
 
   const saveTags = async (tags: string[]) => {
     await saveDeviceTags(device.id, tags, onChanged, t("device.tagsFailed"));
-  };
-
-  const toggleArchive = async () => {
-    if (archiving) return;
-    setArchiving(true);
-    try {
-      if (device.archived) {
-        await unwrap(unarchiveDevice({ path: { device_id: device.id } }));
-      } else {
-        await unwrap(archiveDevice({ path: { device_id: device.id } }));
-      }
-      onArchived(device.id);
-    } catch (e) {
-      toastError(e, t("device.archiveFailed"));
-    } finally {
-      setArchiving(false);
-    }
   };
 
   return (
@@ -93,18 +73,10 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
         device.archived && "opacity-60",
       )}
     >
-      <span className={cn("absolute inset-x-0 top-0 h-px bg-gradient-to-r", meta.bar)} aria-hidden />
-      <div className="pointer-events-none absolute -top-20 -right-20 size-44 rounded-full bg-primary/[0.045] blur-3xl" aria-hidden />
-
       <div className="relative flex flex-1 flex-col gap-4 p-5">
         <div className="flex items-start gap-3">
           <span className={cn("relative flex size-11 shrink-0 items-center justify-center rounded-xl border", meta.icon)}>
             <DriveGlyph className="size-6" />
-            {hasEvent && (
-              <span className="bg-destructive absolute -top-0.5 -right-0.5 flex size-2.5 items-center justify-center rounded-full ring-2 ring-card">
-                <span className="bg-destructive/70 radar-ping absolute inset-0 rounded-full" />
-              </span>
-            )}
           </span>
 
           <div className="min-w-0 flex-1 pt-0.5">
@@ -125,10 +97,10 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
                 size="icon-sm"
                 disabled={archiving}
                 aria-label={device.archived ? t("device.unarchive") : t("device.archive")}
-                className="text-muted-foreground/60 hover:text-foreground -mt-1 -mr-1 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                className="text-muted-foreground hover:text-foreground -mt-1 -mr-1"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void toggleArchive();
+                  onArchive(device);
                 }}
               >
                 {device.archived ? <ArchiveRestore className="size-4" /> : <Archive className="size-4" />}
@@ -151,8 +123,8 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
-          <SmartBadge device={device} />
-          <span className="text-muted-foreground/75 flex items-center gap-1 font-mono text-[9px] tracking-[0.1em] uppercase">
+          <DeviceHealth device={device} />
+          <span className="text-muted-foreground flex items-center gap-1 text-xs">
             <CalendarDays className="size-3" />
             {formatDate(device.reg_at)}
           </span>
@@ -162,7 +134,6 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
           tags={device.tags ?? []}
           onSave={saveTags}
           compact
-          className="opacity-100 transition-opacity sm:opacity-45 sm:group-hover:opacity-100"
         />
       </div>
     </article>

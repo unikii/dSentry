@@ -93,7 +93,7 @@ async def list_nodes(
 
     cursor = await db.execute(
         f"SELECT * FROM node WHERE {where} "
-        f"ORDER BY {sort_column} {direction} LIMIT ? OFFSET ?",
+        f"ORDER BY {sort_column} {direction}, id DESC LIMIT ? OFFSET ?",
         params + [plimit, offset],
     )
     rows = await cursor.fetchall()

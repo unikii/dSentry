@@ -1,384 +1,222 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { CircleAlert, HardDrive, Plus, Search, Server, ShieldCheck } from "lucide-react";
-import { listDevices, listNodes, type DeviceResponse } from "@/client";
+import { HardDrive, LayoutGrid, List, Plus, X } from "lucide-react";
+import { archiveDevice, listDevices, unarchiveDevice, type DeviceResponse, type NodeResponse } from "@/client";
 import { EmptyState } from "@/components/EmptyState";
-import { HealthRing } from "@/components/HealthRing";
 import { PageHeader } from "@/components/PageHeader";
 import { Pagination } from "@/components/Pagination";
 import { RefreshButton } from "@/components/RefreshButton";
-import { StatCard } from "@/components/StatCard";
+import { SearchField } from "@/components/SearchField";
 import { DeviceCard } from "@/components/device/DeviceCard";
+import { DeviceList } from "@/components/device/DeviceList";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEnvs } from "@/context/envs-context";
-import { useNow } from "@/lib/use-now";
 import { unwrap } from "@/lib/api";
 import { toastError } from "@/lib/toast";
 import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
-import { DEVICE_TYPE_META, PAGE_SIZE_OPTIONS, smartState } from "@/lib/constants";
-import { isNodeOffline } from "@/lib/format";
+import { DEVICE_TYPE_META, PAGE_SIZE_OPTIONS } from "@/lib/constants";
+import { deviceHosts, healthCategories, loadNodes } from "@/lib/fleet";
 import { usePagedList } from "@/lib/use-paged-list";
 import { cn } from "@/lib/utils";
 
-type ArchivedFilter = "active" | "archived";
-type SortKey = "newest" | "oldest" | "capacity_desc" | "capacity_asc";
-
-const SORT_MAP: Record<SortKey, { sort_by: "reg_at" | "capacity"; sort_order: "asc" | "desc" }> = {
-  newest: { sort_by: "reg_at", sort_order: "desc" },
-  oldest: { sort_by: "reg_at", sort_order: "asc" },
-  capacity_desc: { sort_by: "capacity", sort_order: "desc" },
-  capacity_asc: { sort_by: "capacity", sort_order: "asc" },
-};
-
-function parsePositiveInt(value: string | null, fallback: number): number {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
+const SORT_MAP = {
+  health: ["health", "desc", "devices.priority"],
+  newest: ["reg_at", "desc", "devices.sortNewest"],
+  oldest: ["reg_at", "asc", "devices.sortOldest"],
+  capacity_desc: ["capacity", "desc", "devices.sortCapacityDown"],
+  capacity_asc: ["capacity", "asc", "devices.sortCapacityUp"],
+} as const;
 
 export function DevicesPage() {
+  const { deviceId } = useParams();
+  const [nodes, setNodes] = useState<NodeResponse[]>([]);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    loadNodes(controller.signal).then(setNodes).catch(e => {
+      if (!controller.signal.aborted) toastError(e, tStatic("devices.failedNodesFilter"));
+    });
+    return () => controller.abort();
+  }, [revision]);
+  const hosts = useMemo(() => deviceHosts(nodes), [nodes]);
+  if (deviceId) return <Outlet context={{ nodeName: hosts.get(Number(deviceId))?.hostname }} />;
+  return <Inventory nodes={nodes} hosts={hosts} refreshNodes={() => setRevision(r => r + 1)} />;
+}
+
+interface InventoryProps {
+  nodes: NodeResponse[];
+  hosts: Map<number, NodeResponse>;
+  refreshNodes: () => void;
+}
+
+function Inventory({ nodes, hosts, refreshNodes }: InventoryProps) {
   const { t } = useLanguage();
-  const { envs } = useEnvs();
-  const now = useNow();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { deviceId } = useParams();
+  const page = Math.max(1, parseInt(params.get("page") ?? "", 10) || 1);
+  const size = Number(params.get("limit"));
+  const limit = PAGE_SIZE_OPTIONS.includes(size) ? size : 20;
+  const keyword = params.get("q") ?? "";
+  const node = params.get("node") ?? "all";
+  const type = params.get("type") ?? "all";
+  const archived = params.get("archived") === "1";
+  const health = [...healthCategories, "attention" as const].find(key => key === params.get("health"));
+  const selected = params.get("sort") ?? "";
+  const sort = Object.hasOwn(SORT_MAP, selected) ? selected as keyof typeof SORT_MAP : "health";
+  const hasFilters = keyword || node !== "all" || type !== "all" || health;
+  const [grid, setGrid] = useState(() => localStorage.getItem("dsentry.devices.view") === "grid");
+  const [confirm, setConfirm] = useState<DeviceResponse>();
+  const [busy, setBusy] = useState<number>();
 
-  const initialPage = parsePositiveInt(searchParams.get("page"), 1);
-  const parsedLimit = Number(searchParams.get("limit"));
-  const initialLimit = PAGE_SIZE_OPTIONS.includes(parsedLimit) ? parsedLimit : 20;
-  const initialSortParam = searchParams.get("sort");
-  const initialSort = initialSortParam && Object.hasOwn(SORT_MAP, initialSortParam) ? (initialSortParam as SortKey) : "newest";
-
-  const [page, setPage] = useState(initialPage);
-  const [limit, setLimit] = useState(initialLimit);
-  const [searchInput, setSearchInput] = useState(searchParams.get("q") ?? "");
-  const [keyword, setKeyword] = useState(searchParams.get("q") ?? "");
-  const [nodeFilter, setNodeFilter] = useState(searchParams.get("node") ?? "all");
-  const [typeFilter, setTypeFilter] = useState(searchParams.get("type") ?? "all");
-  const [archivedFilter, setArchivedFilter] = useState<ArchivedFilter>(searchParams.get("archived") === "1" ? "archived" : "active");
-  const [sort, setSort] = useState<SortKey>(initialSort);
-
-  const [nodes, setNodes] = useState<{ id: number; hostname: string; deviceIds: number[]; lastMetricsPush: string | null }[]>([]);
-
-  /* Explicit search: button click or Enter commits the draft, so typing
-     never fires requests by itself. */
-  const commitSearch = () => {
-    setKeyword(searchInput.trim());
-    setPage(1);
-  };
-
-  /* Keep list state in the URL so a detail page can return to this exact view. */
-  useEffect(() => {
-    if (deviceId) return;
-    const next = new URLSearchParams();
-    if (page > 1) next.set("page", String(page));
-    if (limit !== 20) next.set("limit", String(limit));
-    if (keyword) next.set("q", keyword);
-    if (nodeFilter !== "all") next.set("node", nodeFilter);
-    if (typeFilter !== "all") next.set("type", typeFilter);
-    if (archivedFilter === "archived") next.set("archived", "1");
-    if (sort !== "newest") next.set("sort", sort);
-    if (next.toString() !== searchParams.toString()) {
-      setSearchParams(next, { replace: true });
-    }
-  }, [deviceId, page, limit, keyword, nodeFilter, typeFilter, archivedFilter, sort, searchParams, setSearchParams]);
-
-  /* nodes for the filter + device->node map */
-  const loadNodes = useCallback(async () => {
-    try {
-      const res = await unwrap(listNodes({ query: { plimit: 200, pnum: 1 } }));
-      setNodes(
-        res.items.map((n) => ({
-          id: n.id,
-          hostname: n.hostname || `Node #${n.id}`,
-          deviceIds: n.last_device_push ?? [],
-          lastMetricsPush: n.last_metrics_push,
-        })),
-      );
-    } catch (e) {
-      toastError(e, tStatic("devices.failedNodesFilter"));
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadNodes();
-  }, [loadNodes]);
-
-  const deviceNodeInfo = useMemo(() => {
-    const m = new Map<number, { hostname: string; id: number }>();
-    for (const n of nodes) for (const id of n.deviceIds) m.set(id, { hostname: n.hostname, id: n.id });
-    return m;
-  }, [nodes]);
+  const update = useCallback((key: string, value: string | number) => {
+    setParams(prev => {
+      const next = new URLSearchParams(prev);
+      if (key !== "page") next.delete("page");
+      if (value === "" || (key !== "q" && value === "all")) next.delete(key);
+      else next.set(key, String(value));
+      return next;
+    }, {replace: true});
+  }, [setParams]);
+  const search = useCallback((q: string) => update("q", q), [update]);
 
   const fetchDevices = useCallback(() => {
-    const { sort_by, sort_order } = SORT_MAP[sort];
-    const parsedNodeId = Number(nodeFilter);
+    const [sort_by, sort_order] = SORT_MAP[sort];
     return listDevices({
       query: {
-        plimit: limit,
-        pnum: page,
-        keyword: keyword || undefined,
-        node_id:
-          nodeFilter === "all" || !Number.isInteger(parsedNodeId)
-            ? undefined
-            : parsedNodeId,
-        device_type: typeFilter === "all" ? undefined : typeFilter,
-        archived: archivedFilter === "archived",
-        sort_by,
-        sort_order,
+        plimit: limit, pnum: page, keyword: keyword || undefined, health,
+        node_id: node === "all" || !Number.isInteger(Number(node)) ? undefined : Number(node),
+        device_type: type === "all" ? undefined : type, archived, sort_by, sort_order,
       },
     });
-  }, [limit, page, keyword, nodeFilter, typeFilter, archivedFilter, sort]);
+  }, [limit, page, keyword, health, node, type, archived, sort]);
 
-  const { items, total, pages, loading, reload, patchItem, removeItem } = usePagedList<DeviceResponse>(
-    fetchDevices,
-    t("devices.failedLoad"),
-  );
+  const { items, total, pages, loading, reload, patchItem, failed } = usePagedList<DeviceResponse>(fetchDevices, t("devices.failedLoad"));
 
-  const hasFilters = keyword !== "" || nodeFilter !== "all" || typeFilter !== "all" || archivedFilter === "archived";
+  const afterArchive = () => {
+    if (page > 1 && items.length === 1) update("page", page - 1);
+    else void reload(true);
+  };
 
-  const health = useMemo(() => {
-    let passed = 0;
-    let warning = 0;
-    let critical = 0;
-    let unknown = 0;
-    for (const d of items) {
-      if (d.smart_status === 1 || d.threshold_status === 2) critical++;
-      else if (d.threshold_status === 1) warning++;
-      else if (smartState(d) === "passed") passed++;
-      else unknown++;
+  const toggle = async (d: DeviceResponse) => {
+    setBusy(d.id);
+    try {
+      const action = d.archived ? unarchiveDevice : archiveDevice;
+      await unwrap(action({ path: { device_id: d.id } }));
+      afterArchive();
+    } catch (e) {
+      toastError(e, t("device.archiveFailed"));
+    } finally {
+      setBusy(undefined);
     }
-    return { passed, warning, critical, unknown };
-  }, [items]);
+  };
 
-  const nodesOnline = nodes.filter((n) => !isNodeOffline(n.lastMetricsPush, envs?.global_push_interval, now)).length;
-
-  const passRate = items.length > 0 ? Math.round((health.passed / items.length) * 100) : 0;
-  const attention = health.warning + health.critical;
-  const ringTone = health.critical > 0 ? "danger" : health.warning > 0 ? "warning" : "success";
+  const onArchive = (device: DeviceResponse) => {
+    if (device.archived) void toggle(device);
+    else setConfirm(device);
+  };
 
   return (
     <>
-      <div className={deviceId ? "hidden" : undefined}>
-        <PageHeader
-          title={t("devices.title")}
-          description={loading ? t("common.loading") : t("devices.monitored", { count: total })}
-        >
-          <RefreshButton
-            onRefresh={() => Promise.all([reload(true), loadNodes()])}
-            disabled={loading}
-            label={t("devices.refresh")}
-          />
-        </PageHeader>
-
-        {loading ? (
-          <Skeleton className="mb-5 h-[108px] w-full" />
-        ) : (
-          <div className="panel mb-5 grid grid-cols-2 gap-px overflow-hidden bg-border/25 sm:grid-cols-4">
-            <StatCard
-              icon={HardDrive}
-              label={t("nav.devices")}
-              value={total}
-              hint={t("devices.inView", { shown: items.length, total })}
-              tone="primary"
-              className="bg-card/70 backdrop-blur-xl"
-            />
-            <StatCard
-              icon={ShieldCheck}
-              label={t("devices.statHealth")}
-              value={`${passRate}%`}
-              hint={`${health.passed} ${t("smart.passed")}`}
-              tone={health.critical > 0 ? "danger" : health.warning > 0 ? "warning" : "success"}
-              visual={<HealthRing value={passRate} size={50} tone={ringTone} />}
-              className="bg-card/70 backdrop-blur-xl"
-            />
-            <StatCard
-              icon={CircleAlert}
-              label={t("devices.statAttention")}
-              value={attention}
-              hint={`${health.warning} ${t("smart.warning")} · ${health.critical} ${t("smart.critical")}`}
-              tone={health.critical > 0 ? "danger" : health.warning > 0 ? "warning" : "success"}
-              className="bg-card/70 backdrop-blur-xl"
-            />
-            <StatCard
-              icon={Server}
-              label={t("devices.statNodesOnline")}
-              value={`${nodesOnline}`}
-              hint={`${nodes.length} ${t("nav.nodes")}`}
-              tone="info"
-              className="bg-card/70 backdrop-blur-xl"
-            />
-          </div>
-        )}
-
-        <div className="panel mb-5 flex flex-wrap items-center gap-2 p-2.5">
-          <div className="relative min-w-52 flex-1 sm:max-w-sm">
-            <Search className="text-muted-foreground/70 pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-            <Input
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") commitSearch();
-              }}
-              placeholder={t("devices.searchPh")}
-              className="border-transparent bg-transparent pr-12 pl-9 shadow-none hover:border-transparent hover:bg-transparent focus-visible:border-border/70 focus-visible:bg-background/40"
-            />
-            <kbd className="border-border/60 bg-card/60 text-muted-foreground/60 pointer-events-none absolute top-1/2 right-2.5 hidden h-5 -translate-y-1/2 items-center rounded border px-1.5 font-mono text-[9px] sm:flex">
-              ↵
-            </kbd>
-          </div>
-          <Button onClick={commitSearch} aria-label={t("common.search")} className="h-10">
-            <Search className="size-4" />
-            <span className="hidden sm:inline">{t("common.search")}</span>
-          </Button>
-
-          <span className="bg-border/60 mx-0.5 hidden h-6 w-px sm:block" aria-hidden />
-
-          <Select
-            value={nodeFilter}
-            onValueChange={(v) => {
-              setNodeFilter(v);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-40 border-transparent bg-transparent shadow-none hover:border-border/60 hover:bg-card/50">
-              <SelectValue placeholder={t("devices.allNodes")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("devices.allNodes")}</SelectItem>
-              {nodes.map((n) => (
-                <SelectItem key={n.id} value={String(n.id)}>
-                  {n.hostname}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={typeFilter}
-            onValueChange={(v) => {
-              setTypeFilter(v);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="w-36 border-transparent bg-transparent shadow-none hover:border-border/60 hover:bg-card/50">
-              <SelectValue placeholder={t("devices.allTypes")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("devices.allTypes")}</SelectItem>
-              {Object.entries(DEVICE_TYPE_META).map(([k, m]) => (
-                <SelectItem key={k} value={k}>
-                  {m.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <div className="border-border/60 bg-secondary/40 flex items-center rounded-full border p-1" role="group">
-            {(["active", "archived"] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={archivedFilter === value}
-                onClick={() => {
-                  setArchivedFilter(value);
-                  setPage(1);
-                }}
-                className={cn(
-                  "cursor-pointer rounded-full px-3 py-1.5 font-mono text-[10px] tracking-[0.08em] uppercase transition-colors",
-                  archivedFilter === value
-                    ? "bg-card text-foreground shadow-[0_1px_2px_0_oklch(0_0_0/0.08)]"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {value === "active" ? t("devices.active") : t("devices.archived")}
-              </button>
-            ))}
-          </div>
-
-          <Select
-            value={sort}
-            onValueChange={(v) => {
-              setSort(v as SortKey);
-              setPage(1);
-            }}
-          >
-            <SelectTrigger className="ml-auto w-40 border-transparent bg-transparent shadow-none hover:border-border/60 hover:bg-card/50">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="newest">{t("devices.sortNewest")}</SelectItem>
-              <SelectItem value="oldest">{t("devices.sortOldest")}</SelectItem>
-              <SelectItem value="capacity_desc">{t("devices.sortCapacityDown")}</SelectItem>
-              <SelectItem value="capacity_asc">{t("devices.sortCapacityUp")}</SelectItem>
-            </SelectContent>
-          </Select>
+      <PageHeader title={t("devices.title")}>
+        <RefreshButton onRefresh={() => { refreshNodes(); return reload(true); }} disabled={loading} label={t("devices.refresh")} />
+        <div className="bg-secondary flex rounded-lg p-1">
+          {[List, LayoutGrid].map((Icon, i) => (
+            <Button key={i} variant="ghost" size="icon-sm" aria-label={t(i ? "devices.grid" : "devices.list")} aria-pressed={grid === !!i}
+              className={grid === !!i ? "bg-card text-foreground shadow-xs" : ""}
+              onClick={() => { setGrid(!!i); localStorage.setItem("dsentry.devices.view", i ? "grid" : "list"); }}>
+              <Icon />
+            </Button>
+          ))}
         </div>
+      </PageHeader>
 
-        {loading ? (
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Skeleton key={i} className="h-[268px]" />
-            ))}
-          </div>
-        ) : items.length === 0 ? (
-          hasFilters ? (
-            <EmptyState icon={HardDrive} title={t("devices.emptyFilteredTitle")} description={t("devices.emptyFilteredDesc")} />
-          ) : (
-            <EmptyState
-              icon={HardDrive}
-              title={t("devices.emptyTitle")}
-              description={t("devices.emptyDesc")}
-              action={
-                <Button asChild>
-                  <Link to="/nodes">
-                    <Plus className="size-4" /> {t("devices.registerNode")}
-                  </Link>
-                </Button>
-              }
-            />
-          )
-        ) : (
-          <div className="stagger grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            {items.map((d) => (
-              <DeviceCard
-                key={d.id}
-                device={d}
-                nodeName={deviceNodeInfo.get(d.id)?.hostname}
-                onOpen={(dev) =>
-                  navigate(`/devices/${dev.id}`, {
-                    state: {
-                      from: `${location.pathname}${location.search}`,
-                      nodeName: deviceNodeInfo.get(dev.id)?.hostname,
-                      nodeId: deviceNodeInfo.get(dev.id)?.id,
-                    },
-                  })
-                }
-                onChanged={patchItem}
-                onArchived={removeItem}
-              />
-            ))}
-          </div>
-        )}
-
-        <div className="mt-6">
-          <Pagination page={page} pages={pages} total={total} limit={limit} onPage={setPage} onLimit={(l) => { setLimit(l); setPage(1); }} />
-        </div>
+      <div className="mb-5 flex gap-6 border-b">
+        {[false, true].map(value => (
+          <button key={String(value)} aria-pressed={archived === value} onClick={() => update("archived", value ? "1" : "")}
+            className={cn("text-muted-foreground flex items-center gap-2 border-b-2 border-transparent px-1 pb-3 text-sm font-medium",
+              value === archived && "border-primary text-primary")}>
+            {t(value ? "devices.archived" : "devices.active")}
+            {value === archived && !loading && !failed && <span className="bg-primary/10 rounded-md px-1.5 py-0.5 text-xs">{total}</span>}
+          </button>
+        ))}
       </div>
-      {deviceId ? (
-        <Outlet
-          context={{
-            onChanged: patchItem,
-            nodeName: deviceNodeInfo.get(Number(deviceId))?.hostname,
-            nodeId: deviceNodeInfo.get(Number(deviceId))?.id,
-          }}
-        />
-      ) : null}
+
+      <div className="mb-5 grid grid-cols-2 gap-2.5 max-sm:[&_form]:col-span-2 max-sm:[&>button]:w-full max-sm:[&>button]:max-w-none max-sm:[&>button]:gap-1 max-sm:[&>button]:px-2 max-sm:[&>button]:text-xs sm:flex sm:flex-wrap">
+        <SearchField value={keyword} onSearch={search} placeholder={t("devices.searchPh")} />
+        <Select value={health ?? "all"} onValueChange={v => update("health", v)}>
+          <SelectTrigger className="max-w-full text-[13px]" aria-label={t("devices.status")}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("devices.allHealth")}</SelectItem>
+            <SelectItem value="attention">{t("devices.statAttention")}</SelectItem>
+            {healthCategories.map(key => <SelectItem key={key} value={key}>{t(`health.${key}`)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={node} onValueChange={v => update("node", v)}>
+          <SelectTrigger className="max-w-44 text-[13px]" aria-label={t("device.node")}><SelectValue placeholder={t("devices.allNodes")} /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("devices.allNodes")}</SelectItem>
+            {nodes.map(n => <SelectItem key={n.id} value={String(n.id)}>{n.hostname || `#${n.id}`}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={type} onValueChange={v => update("type", v)}>
+          <SelectTrigger className="text-[13px]" aria-label={t("detail.deviceType")}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{t("devices.allTypes")}</SelectItem>
+            {Object.entries(DEVICE_TYPE_META).map(([key, meta]) => <SelectItem key={key} value={key}>{meta.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={sort} onValueChange={v => update("sort", v)}>
+          <SelectTrigger className="text-[13px]" aria-label={t("common.sort")}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {Object.entries(SORT_MAP).map(([key, opt]) => <SelectItem key={key} value={key}>{t(opt[2])}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {hasFilters && <Button variant="ghost" onClick={() => setParams(archived ? { archived: "1" } : {}, {replace:true})}><X />{t("common.reset")}</Button>}
+      </div>
+
+      {loading ? <Skeleton className="h-64" /> : failed ? (
+        <EmptyState icon={HardDrive} title={t("devices.failedLoad")} action={<Button onClick={() => reload()}>{t("common.retry")}</Button>} />
+      ) : items.length === 0 ? (
+        hasFilters || archived || page > 1 ?
+          <EmptyState icon={HardDrive} title={t("devices.emptyFilteredTitle")} description={t("devices.emptyFilteredDesc")}
+            action={<Button variant="outline" onClick={() => setParams({})}>{t("common.reset")}</Button>} /> :
+          <EmptyState icon={HardDrive} title={t("devices.emptyTitle")} description={t("devices.emptyDesc")}
+            action={<Button asChild><Link to="/nodes"><Plus />{t("devices.registerNode")}</Link></Button>} />
+      ) : grid ? (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4">
+          {items.map(d => (
+            <DeviceCard key={d.id} device={d} nodeName={hosts.get(d.id)?.hostname ?? undefined}
+              onOpen={dev => navigate(`/devices/${dev.id}`, { state: { from: location.pathname + location.search, nodeName: hosts.get(dev.id)?.hostname } })}
+              onChanged={patchItem} onArchive={onArchive} archiving={busy !== undefined} />
+          ))}
+        </div>
+      ) : (
+        <div className="panel overflow-hidden pt-1">
+          <DeviceList devices={items} hosts={hosts} busy={busy} onArchive={onArchive} />
+        </div>
+      )}
+      {!failed && !loading && <div className="mt-4">
+        <Pagination page={page} pages={pages} total={total} limit={limit} onPage={v => update("page", v)} onLimit={v => update("limit", v)} />
+      </div>}
+      <AlertDialog open={!!confirm} onOpenChange={open => { if (!open) setConfirm(undefined); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="break-words">{t("device.confirm", { name: confirm?.model_name || confirm?.device_name })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("device.archiveNote")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (confirm) void toggle(confirm); }}>{t("device.archive")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }

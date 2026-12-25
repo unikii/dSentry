@@ -34,3 +34,14 @@ Vitest covers formatting and metric-mapping helpers (`src/lib/*.test.ts`). Run w
 - `src/client` is generated code. Update `openapi.json` and run `pnpm codegen`; do not hand-edit generated files.
 
 Environment variables and proxy behavior are documented in `.env.example`.
+
+## Monitoring dashboard
+
+The authenticated landing page at `/` summarizes all active drives. It refreshes once a minute while visible. Choose a health category to open the filtered inventory, or select an event to open the drive’s event history. The inventory URL keeps the search, filters, sort order and page. The browser remembers the list or card layout.
+
+Deploy the UI with the matching hub API. The overview uses two authenticated endpoints.
+
+- `GET /devices/summary` returns active capacity and health counts. Failed SMART checks and critical thresholds take priority over warnings. Remaining drives are healthy only when SMART is enabled and the check passed.
+- `GET /devices/temperatures?period=24h` also accepts `7d` and `30d`. Each point covers 30 minutes, 3 hours or 12 hours respectively. Each reporting drive contributes equally to the average. The peak is the highest recorded sample. Gaps indicate missing samples. A metrics outage leaves the SQLite-backed health summary available.
+
+The [illustrations](ARTWORK.md) and fonts are served locally.

@@ -25,7 +25,7 @@ export function EventsPage() {
     [limit, page],
   );
 
-  const { items, total, pages, loading, patchItem, reload } = usePagedList<EventResponse>(
+  const { items, total, pages, loading, failed, patchItem, reload } = usePagedList<EventResponse>(
     fetchEvents,
     t("events.failedLoad"),
   );
@@ -73,7 +73,7 @@ export function EventsPage() {
       >
         <RefreshButton onRefresh={() => reload(true)} disabled={loading} label={t("events.refresh")} />
         {unread > 0 && (
-          <Button variant="outline" size="sm" onClick={() => void ackAll()} disabled={ackingAll}>
+          <Button variant="outline" onClick={() => void ackAll()} disabled={ackingAll}>
             <CheckCheck className="size-4" />
             {ackingAll ? t("events.marking") : t("events.markRead")}
           </Button>
@@ -86,6 +86,9 @@ export function EventsPage() {
             <Skeleton key={i} className="h-20" />
           ))}
         </div>
+      ) : failed ? (
+        <EmptyState icon={Activity} title={t("events.failedLoad")}
+          action={<Button onClick={() => reload()}>{t("common.retry")}</Button>} />
       ) : items.length === 0 ? (
         <EmptyState
           icon={Activity}

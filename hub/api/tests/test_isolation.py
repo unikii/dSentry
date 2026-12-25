@@ -162,3 +162,56 @@ async def test_node_event_cannot_touch_another_users_device(client, two_users):
 async def _node_id_of(client: AsyncClient, headers: dict) -> int:
     resp = await client.get("/nodes", headers=headers)
     return resp.json()["payload"]["items"][0]["id"]
+
+
+async def test_fleet_overview_and_filters(client, two_users, monkeypatch):
+    from app.metrics import MetricsQueryError
+    from app.services import metrics_store
+
+    a, b = two_users
+    other_node, _, _ = await _create_node_with_device(client, a, DEVICE_A)
+    await client.delete(f"/nodes/{other_node}", headers=a)
+    _, _, drive = await _create_node_with_device(client, b, {
+        **DEVICE_B, "device_meta": {**DEVICE_B["device_meta"], "smart_enabled": True},
+    })
+
+    async def get(path):
+        body = (await client.get(f"/devices{path}", headers=b)).json()
+        assert body["status"] == 0
+        return body["payload"]
+
+    assert await get("/summary") == {
+        "total": 1, "capacity_bytes": 500107862016,
+        "healthy": 1, "warning": 0, "critical": 0, "unknown": 0,
+    }
+    assert (await get("?keyword=SER-B&health=healthy"))["total"] == 1
+    assert (await get("?keyword=/dev/sdb&health=attention"))["total"] == 0
+    for smart, threshold, health in [(None, 0, "unknown"), (0, 1, "warning"), (1, 1, "critical"), (0, 2, "critical")]:
+        async with open_db() as db:
+            await db.execute("UPDATE device SET smart_status=?, threshold_status=? WHERE id=?", (smart, threshold, drive))
+            await db.commit()
+        assert (await get("/summary"))[health] == 1
+        assert (await get(f"?health={health}&sort_by=health"))["total"] == 1
+        assert (await get("?health=attention"))["total"] == (health != "unknown")
+
+    async def temperatures(query, start, end, step):
+        assert f'device_metric_temperature_celsius{{device_id=~"{drive}"}}[1800s]' in query
+        value = "43" if query.startswith("max_over_time") else "37.5"
+        return [{"metric": {"device_id": str(drive)}, "values": [[start, "NaN"], [end, value]]}]
+
+    monkeypatch.setattr(metrics_store, "vm_query_range", temperatures)
+    points = await get("/temperatures")
+    assert len(points) == 48
+    assert points[0]["average"] is None
+    assert points[-1]["average"] == 37.5
+    assert points[-1]["highest"] == 43
+
+    async def unavailable(*args):
+        raise MetricsQueryError("offline")
+
+    monkeypatch.setattr(metrics_store, "vm_query_range", unavailable)
+    assert (await client.get("/devices/temperatures", headers=b)).json()["status"] != 0
+    await client.delete(f"/devices/{drive}", headers=b)
+    assert (await get("/summary"))["total"] == 0
+    assert (await get("?archived=true&health=critical"))["total"] == 1
+    assert await get("/temperatures") == []

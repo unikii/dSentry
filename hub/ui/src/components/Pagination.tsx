@@ -30,8 +30,8 @@ export function Pagination({ page, pages, total, limit, onPage, onLimit }: Pagin
   if (total === 0) return null;
 
   return (
-    <div className="border-border/55 bg-card/25 flex flex-col items-center justify-between gap-3 rounded-2xl border px-3 py-2.5 backdrop-blur-sm sm:flex-row sm:px-4">
-      <p className="text-muted-foreground text-[11px]">
+    <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+      <p className="text-muted-foreground text-xs">
         {t("pagination.page")} <span className="text-foreground font-mono font-medium">{page}</span> {t("pagination.of")}{" "}
         <span className="text-foreground font-mono font-medium">{Math.max(pages, 1)}</span>
         <span className="text-border mx-2">·</span>
@@ -56,7 +56,7 @@ export function Pagination({ page, pages, total, limit, onPage, onLimit }: Pagin
           <Button variant="outline" size="icon-sm" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label={t("pagination.prev")}>
             <ChevronLeft className="size-4" />
           </Button>
-          <div className="hidden items-center gap-1 sm:flex">
+          <div className="hidden items-center gap-1 lg:flex">
             {pageNumbers(page, pages).map((p, i) =>
               p === "…" ? (
                 <span key={`e${i}`} className="text-muted-foreground/70 px-1 font-mono text-xs">
@@ -68,7 +68,7 @@ export function Pagination({ page, pages, total, limit, onPage, onLimit }: Pagin
                   variant={p === page ? "default" : "outline"}
                   size="icon-sm"
                   onClick={() => onPage(p)}
-                  className="min-w-8 font-mono text-[11px]"
+                  className="min-w-8 font-mono text-xs"
                 >
                   {p}
                 </Button>

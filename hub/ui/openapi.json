@@ -1065,10 +1065,33 @@
                   "type": "null"
                 }
               ],
-              "description": "Search model name or tags",
+              "description": "Search model, serial number, path or tags",
               "title": "Keyword"
             },
-            "description": "Search model name or tags"
+            "description": "Search model, serial number, path or tags"
+          },
+          {
+            "name": "health",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "healthy",
+                    "warning",
+                    "critical",
+                    "unknown",
+                    "attention"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Health"
+            }
           },
           {
             "name": "sort_by",
@@ -1098,6 +1121,85 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DeviceList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/devices/summary": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Get Device Summary",
+        "operationId": "get_device_summary",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceSummaryResp"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/devices/temperatures": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Fleet Temperatures",
+        "operationId": "get_fleet_temperatures",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "type": "string",
+              "default": "24h",
+              "title": "Period"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemperatureHistory"
                 }
               }
             }
@@ -2642,6 +2744,75 @@
         "type": "object",
         "title": "DeviceSpeedPayload"
       },
+      "DeviceSummary": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "capacity_bytes": {
+            "type": "integer",
+            "title": "Capacity Bytes"
+          },
+          "healthy": {
+            "type": "integer",
+            "title": "Healthy"
+          },
+          "warning": {
+            "type": "integer",
+            "title": "Warning"
+          },
+          "critical": {
+            "type": "integer",
+            "title": "Critical"
+          },
+          "unknown": {
+            "type": "integer",
+            "title": "Unknown"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "capacity_bytes",
+          "healthy",
+          "warning",
+          "critical",
+          "unknown"
+        ],
+        "title": "DeviceSummary"
+      },
+      "DeviceSummaryResp": {
+        "properties": {
+          "status": {
+            "type": "integer",
+            "title": "Status",
+            "default": 0
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": ""
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "default": false
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "DeviceSummaryResp"
+      },
       "DeviceUpdateRequest": {
         "properties": {
           "tags": {
@@ -3836,6 +4007,78 @@
           "push_key"
         ],
         "title": "RegisterNodeRequest"
+      },
+      "TemperatureHistory": {
+        "properties": {
+          "status": {
+            "type": "integer",
+            "title": "Status",
+            "default": 0
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": ""
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "default": false
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TemperaturePoint"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload"
+          }
+        },
+        "type": "object",
+        "title": "TemperatureHistory"
+      },
+      "TemperaturePoint": {
+        "properties": {
+          "time": {
+            "type": "integer",
+            "title": "Time"
+          },
+          "average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average"
+          },
+          "highest": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Highest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "time",
+          "average",
+          "highest"
+        ],
+        "title": "TemperaturePoint"
       },
       "User": {
         "properties": {

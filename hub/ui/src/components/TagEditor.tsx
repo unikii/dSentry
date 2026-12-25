@@ -51,8 +51,8 @@ export function TagEditor({ tags, onSave, className, compact }: TagEditorProps) 
       onKeyDown={(e) => e.stopPropagation()}
     >
       {tags.map((tag) => (
-        <Badge key={tag} variant="secondary" className={cn("group/tag gap-1 pr-1", compact && "text-[11px]")}>
-          {tag}
+        <Badge key={tag} variant="secondary" className={cn("group/tag max-w-full gap-1 pr-1", compact && "text-[11px]")}>
+          <span className="truncate">{tag}</span>
           <button
             type="button"
             aria-label={t("tags.remove", { tag })}

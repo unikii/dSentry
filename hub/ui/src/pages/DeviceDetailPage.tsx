@@ -9,8 +9,8 @@ import { useEnvs } from "@/context/envs-context";
 import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 
-type DetailLocationState = { from?: string; nodeName?: string; nodeId?: number };
-type DevicesOutletContext = { onChanged: (device: DeviceResponse) => void; nodeName?: string; nodeId?: number };
+type DetailLocationState = { from?: string; nodeName?: string };
+type DevicesOutletContext = { nodeName?: string };
 
 const deviceRequests = new Map<number, Promise<DeviceResponse>>();
 
@@ -23,7 +23,7 @@ export function DeviceDetailPage() {
   const { deviceId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { onChanged: onGridChanged, nodeName: nodeNameFromGrid } = useOutletContext<DevicesOutletContext>();
+  const { nodeName: nodeNameFromGrid } = useOutletContext<DevicesOutletContext>();
   const detailState = location.state as DetailLocationState | null;
   const nodeName = detailState?.nodeName ?? nodeNameFromGrid;
   const { envs } = useEnvs();
@@ -57,14 +57,14 @@ export function DeviceDetailPage() {
   }, [deviceId]);
 
   const from = detailState?.from;
-  const goBack = () => (from ? navigate(from) : navigate("/devices", { replace: true }));
+  const goBack = () => navigate(from ?? "/devices", { replace: true });
 
   if (loading) {
     return (
       <div className="flex flex-col gap-5 py-6">
         <Skeleton className="h-8 w-28" />
         <Skeleton className="h-20 w-full" />
-        <Skeleton className="h-10 w-80" />
+        <Skeleton className="h-10 w-full" />
         <Skeleton className="h-96 w-full" />
       </div>
     );
@@ -87,10 +87,7 @@ export function DeviceDetailPage() {
       nodeName={nodeName}
       pushInterval={pushInterval}
       onBack={goBack}
-      onChanged={(updated) => {
-        setDevice(updated);
-        onGridChanged(updated);
-      }}
+      onChanged={setDevice}
     />
   );
 }

@@ -166,7 +166,7 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
           {t("raws.noRaws")}
         </p>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[220px_1fr]">
+        <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
           {/* timestamp list */}
           <div className="scrollbar-thin flex max-h-112 flex-col gap-1 overflow-y-auto pr-1">
             {items.map((r) => (

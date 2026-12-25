@@ -1,47 +1,37 @@
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-
+import { Link } from "react-router-dom";
 import { cn } from "@/lib/utils";
 
-type StatTone = "primary" | "success" | "warning" | "danger" | "info" | "neutral";
-
-const TONES: Record<StatTone, string> = {
-  primary: "border-primary/20 bg-primary/10 text-primary",
-  success: "border-success/20 bg-success/10 text-success",
-  warning: "border-warning/25 bg-warning/10 text-warning",
-  danger: "border-destructive/25 bg-destructive/10 text-destructive",
-  info: "border-info/25 bg-info/10 text-info",
-  neutral: "border-border/65 bg-secondary/60 text-muted-foreground",
+const tones = {
+  purple: "bg-nvme/10 text-nvme",
+  green: "bg-success/10 text-success",
+  orange: "bg-primary/10 text-primary",
+  red: "bg-destructive/10 text-destructive",
+  blue: "bg-info/10 text-info",
 };
 
 interface StatCardProps {
   icon: LucideIcon;
   label: string;
   value: ReactNode;
-  hint?: ReactNode;
-  tone?: StatTone;
-  visual?: ReactNode;
-  className?: string;
+  tone: keyof typeof tones;
+  to?: string;
 }
 
-export function StatCard({ icon: Icon, label, value, hint, tone = "primary", visual, className }: StatCardProps) {
+export function StatCard({ icon: Icon, label, value, tone, to }: StatCardProps) {
   return (
-    <div className={cn("group relative flex min-w-0 flex-col gap-3 p-4 sm:p-5", className)}>
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-white/[0.025] to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
-      <div className="relative flex items-start justify-between gap-3">
-        <p className="mono-label text-muted-foreground/85">{label}</p>
-        <span className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg border", TONES[tone])}>
-          <Icon className="size-4" strokeWidth={1.8} />
-        </span>
-      </div>
-      <div className="relative flex items-end justify-between gap-3">
-        <div className="min-w-0">
-          <p className="tnum font-display text-[27px] leading-none font-semibold tracking-[-0.03em] sm:text-[31px]">
-            {value}
+    <div className={cn("panel @container min-w-0", to && "panel-hover")}>
+      <div className="flex h-full items-center justify-between gap-1 p-3 @min-[196px]:gap-3 @min-[196px]:p-4 @min-[224px]:p-5">
+        <div className="flex flex-col gap-1.5">
+          <p className="text-muted-foreground text-[13px] font-medium">
+            {to ? <Link className="after:absolute after:inset-0 after:rounded-xl" to={to}>{label}</Link> : label}
           </p>
-          {hint ? <p className="text-muted-foreground mt-2 line-clamp-2 text-[11px] leading-snug">{hint}</p> : null}
+          <p className="text-[24px] leading-tight font-semibold tracking-[-.04em] @min-[224px]:text-[30px]">{value}</p>
         </div>
-        {visual}
+        <span className={cn("absolute right-3 bottom-3.5 grid size-7 shrink-0 place-items-center rounded-lg @max-[158px]:hidden @min-[196px]:static @min-[196px]:size-9 @min-[224px]:size-11 @min-[224px]:rounded-xl pointer-events-none", tones[tone])}>
+          <Icon className="size-4 @min-[196px]:size-5 @min-[224px]:size-[22px]" />
+        </span>
       </div>
     </div>
   );

@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { Check, HardDrive, Pencil, Server, Trash2, WifiOff, X } from "lucide-react";
 import { deleteNode, updateNode, type NodeResponse } from "@/client";
@@ -21,7 +22,7 @@ import { useLanguage } from "@/context/lang-context";
 import { unwrap } from "@/lib/api";
 import { formatDate, formatNumber, formatRelative, isNodeOffline, nodeOfflineMinutes } from "@/lib/format";
 import { toastError } from "@/lib/toast";
-import { cn } from "@/lib/utils";
+
 
 interface NodeCardProps {
   node: NodeResponse;
@@ -33,8 +34,8 @@ interface NodeCardProps {
 function DataField({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div className="min-w-0">
-      <p className="mono-label text-muted-foreground/65 mb-1">{label}</p>
-      <p className="truncate text-[12px] leading-snug">{value}</p>
+      <p className="mono-label text-muted-foreground mb-1">{label}</p>
+      <p className="truncate text-[13px] leading-snug font-medium">{value}</p>
     </div>
   );
 }
@@ -95,35 +96,11 @@ export function NodeCard({ node, now, onChanged, onDeleted }: NodeCardProps) {
   };
 
   return (
-    <article className={cn("panel panel-hover group relative flex flex-col overflow-hidden", !offline && "border-success/25")}>
-      <span
-        className={cn(
-          "absolute inset-x-0 top-0 h-px bg-gradient-to-r",
-          offline ? "from-warning/60 via-warning/15 to-transparent" : "from-success/70 via-success/20 to-transparent",
-        )}
-        aria-hidden
-      />
-      <div className="pointer-events-none absolute -top-20 -right-20 size-44 rounded-full bg-primary/[0.04] blur-3xl" aria-hidden />
-
-      <div className="relative flex flex-col gap-4 p-5">
-        <div className="flex items-start gap-3">
-          <span
-            className={cn(
-              "relative flex size-11 shrink-0 items-center justify-center rounded-xl border",
-              offline
-                ? "border-warning/20 bg-warning/[0.07] text-warning"
-                : "border-success/20 bg-success/[0.07] text-success",
-            )}
-          >
-            <Server className="size-5" strokeWidth={1.6} />
-            <span
-              className={cn(
-                "ring-card absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2",
-                offline ? "bg-warning" : "bg-success",
-              )}
-            >
-              {!offline && <span className="bg-success/70 radar-ping absolute inset-0 rounded-full" />}
-            </span>
+    <article className="panel group flex flex-col p-5">
+      <div className="flex flex-1 flex-col gap-5">
+        <div className="flex items-center gap-2.5">
+          <span className="bg-info/10 text-info grid size-10 shrink-0 place-items-center rounded-lg">
+            <Server className="size-5" />
           </span>
 
           <div className="min-w-0 flex-1 pt-0.5">
@@ -140,7 +117,7 @@ export function NodeCard({ node, now, onChanged, onDeleted }: NodeCardProps) {
                       setEditingName(false);
                     }
                   }}
-                  className="h-8 w-44"
+                  aria-label={t("node.editHostname")} maxLength={255} className="h-8 min-w-0 flex-1"
                 />
                 <Button variant="ghost" size="icon-sm" aria-label={t("node.saveHostname")} onClick={() => void saveHostname()}>
                   <Check className="size-4" />
@@ -166,19 +143,19 @@ export function NodeCard({ node, now, onChanged, onDeleted }: NodeCardProps) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("node.editHostname")}
-                  className="text-muted-foreground/60 hover:text-foreground -my-1 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                  className="text-muted-foreground hover:text-foreground -my-1"
                   onClick={() => setEditingName(true)}
                 >
                   <Pencil className="size-3.5" />
                 </Button>
               </div>
             )}
-            <p className="text-muted-foreground mt-1 truncate font-mono text-[10px] tracking-[0.08em] uppercase">
-              #{String(node.id).padStart(2, "0")}
+            <p className="text-muted-foreground mt-1 truncate text-xs">
+              {node.host_os || "—"} · #{node.id}
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          {!editingName && <div className="flex shrink-0 items-center gap-1">
             {offline ? (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -199,7 +176,7 @@ export function NodeCard({ node, now, onChanged, onDeleted }: NodeCardProps) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("node.delete")}
-                  className="text-muted-foreground/60 hover:text-destructive -mr-1 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                  className="text-muted-foreground hover:text-destructive -mr-1"
                   onClick={() => {
                     setConfirmText("");
                     setConfirmOpen(true);
@@ -210,31 +187,27 @@ export function NodeCard({ node, now, onChanged, onDeleted }: NodeCardProps) {
               </TooltipTrigger>
               <TooltipContent>{t("node.delete")}</TooltipContent>
             </Tooltip>
-          </div>
+          </div>}
         </div>
 
-        <div className="grid grid-cols-2 gap-x-4 gap-y-3.5">
-          <DataField label={t("node.os")} value={node.host_os || "—"} />
+        <div className="grid grid-cols-3 gap-3">
           <DataField
             label={t("node.devices")}
             value={
-              <span className="flex items-center gap-1.5">
-                <HardDrive className="text-muted-foreground/70 size-3" /> {deviceCount}
-              </span>
+              <Link className="small-link" to={`/devices?node=${node.id}`}><HardDrive className="size-3.5" /> {deviceCount}</Link>
             }
           />
           <DataField label={t("node.lastPush")} value={formatRelative(node.last_metrics_push)} />
-          <DataField label={t("node.pushes")} value={<span className="tnum font-mono text-[11px]">{formatNumber(node.push_count)}</span>} />
+          <DataField label={t("node.pushes")} value={formatNumber(node.push_count)} />
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-auto border-t pt-4">
           <TagEditor
             tags={node.tags ?? []}
             onSave={saveTags}
             compact
-            className="opacity-100 transition-opacity sm:opacity-45 sm:group-hover:opacity-100"
           />
-          <span className="text-muted-foreground/75 font-mono text-[9px] tracking-[0.1em] uppercase">
+          <span className="text-muted-foreground text-xs">
             {formatDate(node.reg_at)}
           </span>
         </div>

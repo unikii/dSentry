@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Globe, KeyRound, Loader2, Moon, ShieldCheck, Sun, User } from "lucide-react";
+import { AlertCircle, ArrowRight, ArrowUpRight, ChevronDown, Eye, EyeOff, Globe2, LockKeyhole, Loader2, Moon, Server, Sun, User } from "lucide-react";
 import { login } from "@/client";
-import { LogoMark } from "@/components/Logo";
+import { LOCALES, type Locale } from "@/i18n";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { GithubIcon } from "@/components/GithubIcon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,8 +13,7 @@ import { useEnvs } from "@/context/envs-context";
 import { useLanguage } from "@/context/lang-context";
 import { useTheme } from "@/context/theme-context";
 import { API_BASE, GITHUB_URL, joinUrl, unwrap } from "@/lib/api";
-import { toastError } from "@/lib/toast";
-import { cn } from "@/lib/utils";
+
 
 function GoogleIcon({ className }: { className?: string }) {
   return (
@@ -32,47 +32,8 @@ function oauthLoginUrl(provider: "github" | "google"): string {
   return `${base}/oauth/providers/${provider}/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
 }
 
-function EnvFact({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
-  return (
-    <div className="border-border/55 bg-card/35 rounded-xl border p-3 backdrop-blur-sm">
-      <p className="mono-label text-muted-foreground/65">{label}</p>
-      <p className={cn("mt-1 font-mono text-[12px] font-medium tracking-tight", accent && "text-primary")}>{value}</p>
-    </div>
-  );
-}
-
-function Radar() {
-  return (
-    <div className="relative mx-auto aspect-square w-full max-w-[390px]" aria-hidden>
-      <div className="border-primary/10 absolute inset-0 rounded-full border" />
-      <div className="border-border/50 absolute inset-[11%] rounded-full border border-dashed" />
-      <div className="border-primary/15 absolute inset-[26%] rounded-full border" />
-      <div className="border-border/60 absolute inset-[41%] rounded-full border" />
-      <div className="radar-sweep absolute inset-[6%] rounded-full opacity-60" />
-      <div className="bg-primary/10 absolute inset-[30%] rounded-full blur-3xl" />
-
-      <div className="border-primary/20 bg-background/60 absolute inset-[35%] flex items-center justify-center rounded-full border shadow-[inset_0_1px_0_0_oklch(1_0_0/0.08),0_30px_90px_-45px_var(--primary)] backdrop-blur-xl">
-        <LogoMark className="size-[38%]" />
-      </div>
-
-      <span className="bg-primary absolute top-[18%] left-[26%] size-1.5 rounded-full shadow-[0_0_12px_var(--primary)]" />
-      <span className="bg-success absolute top-[33%] right-[12%] size-1.5 rounded-full shadow-[0_0_12px_var(--success)]" />
-      <span className="bg-info absolute bottom-[21%] left-[13%] size-1.5 rounded-full shadow-[0_0_12px_var(--info)]" />
-      <span className="bg-warning absolute right-[28%] bottom-[12%] size-1.5 rounded-full shadow-[0_0_12px_var(--warning)]" />
-      <span className="bg-primary/70 radar-ping absolute top-[18%] left-[26%] size-6 rounded-full" />
-
-      <div className="border-border/60 bg-card/60 absolute top-[16%] right-0 flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] text-muted-foreground uppercase backdrop-blur-md">
-        <span className="status-dot text-success" /> SMART · 24/7
-      </div>
-      <div className="border-border/60 bg-card/60 text-muted-foreground absolute bottom-[18%] left-0 rounded-full border px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] uppercase backdrop-blur-md">
-        SATA · NVMe · SAS
-      </div>
-    </div>
-  );
-}
-
 export function LoginPage() {
-  const { t } = useLanguage();
+  const { t, lang, setLang } = useLanguage();
   const { envs, loading: envsLoading } = useEnvs();
   const { signIn } = useAuth();
   const { resolved, setTheme } = useTheme();
@@ -82,9 +43,10 @@ export function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [visible, setVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const from = (location.state as { from?: string } | null)?.from ?? "/devices";
+  const from = (location.state as { from?: string } | null)?.from ?? "/";
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -98,234 +60,137 @@ export function LoginPage() {
       navigate(from, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : t("login.signInFailed"));
-      toastError(err, t("login.signInFailed"));
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (envsLoading) {
-    return (
-      <div className="bg-background relative flex min-h-dvh items-center justify-center">
-        <div className="app-aurora pointer-events-none absolute inset-0" />
-        <div className="relative flex flex-col items-center gap-4">
-          <LogoMark className="size-14" />
-          <Loader2 className="text-muted-foreground size-5 animate-spin" />
-        </div>
-      </div>
-    );
-  }
-
-  const isPrivate = envs?.run_mode !== "public";
-  const oauthProviders = envs?.oauth_providers ?? [];
-  const hasGithub = oauthProviders.includes("github");
-  const hasGoogle = oauthProviders.includes("google");
+  const isPublic = envs?.run_mode === "public";
+  const facts = envs && [
+    [t("login.mode"), t(isPublic ? "login.modePublic" : "login.modePrivate")],
+    [t("login.pushInterval"), t("login.minutes", { n: envs.global_push_interval })],
+    [t("login.dataKept"), envs.metrics_data_lifespan.toLowerCase() === "forever" ? t("login.forever") : envs.metrics_data_lifespan],
+    [t("login.nodesPerUser"), envs.global_node_per_user],
+    [t("login.devicesPerNode"), envs.global_device_per_node],
+    [t("login.emailNotify"), t(envs.smtp_enabled ? "login.available" : "login.off")],
+  ];
 
   return (
-    <div className="bg-background relative min-h-dvh overflow-hidden">
-      <div className="app-aurora pointer-events-none fixed inset-0" aria-hidden />
-      <div className="bg-grid-faint pointer-events-none fixed inset-0" aria-hidden />
-
-      <div className="relative mx-auto flex min-h-dvh w-full max-w-[1500px] flex-col lg:grid lg:grid-cols-[minmax(0,1.05fr)_minmax(420px,0.95fr)] lg:px-6">
-        {/* ------------------------------- Brand / hero ------------------------------- */}
-        <section className="relative hidden flex-col justify-between px-10 py-10 lg:flex xl:px-14">
-          <div className="flex items-center gap-3">
-            <span className="border-primary/20 bg-primary/[0.08] flex size-11 items-center justify-center rounded-xl border shadow-[inset_0_1px_0_0_oklch(1_0_0/0.08)]">
-              <LogoMark className="size-8" />
-            </span>
-            <span>
-              <span className="font-display block text-lg leading-none font-semibold tracking-[-0.02em]">dSentry</span>
-              <span className="mono-label text-muted-foreground mt-1 block text-[9px] tracking-[0.2em]">
-                {t("login.subtitle")}
-              </span>
-            </span>
-          </div>
-
-          <div className="animate-rise max-w-[560px]">
-            <div className="mb-5 flex items-center gap-2">
-              <span className="from-primary h-px w-8 bg-gradient-to-r to-transparent" />
-              <span className="mono-label text-primary/80">{t("login.heroKicker")}</span>
-            </div>
-            <h1 className="font-display text-5xl leading-[1.03] font-semibold tracking-[-0.055em] xl:text-[58px]">
-              {t("login.heroTitle")}
-            </h1>
-            <p className="text-muted-foreground mt-5 max-w-[490px] text-[14px] leading-relaxed">{t("login.heroDesc")}</p>
-
-            <div className="mt-8">
-              <Radar />
-            </div>
-          </div>
-
-          <div className="text-muted-foreground flex items-center justify-between gap-4 border-t border-border/50 pt-5 text-[11px]">
-            <span className="flex items-center gap-2">
-              <ShieldCheck className="text-success size-4" />
-              {t("login.selfHosted")}
-            </span>
-            <span className="font-mono text-[9px] tracking-[0.16em] uppercase">dSentry / {t("login.subtitle")}</span>
-          </div>
-        </section>
-
-        {/* --------------------------------- Sign-in --------------------------------- */}
-        <section className="relative flex flex-1 flex-col px-4 py-5 sm:px-6 lg:py-8">
-          <div className="flex items-center justify-between lg:justify-end">
-            <div className="flex items-center gap-2.5 lg:hidden">
-              <span className="border-primary/20 bg-primary/[0.08] flex size-9 items-center justify-center rounded-lg border">
-                <LogoMark className="size-6" />
-              </span>
-              <span>
-                <span className="font-display block text-[15px] leading-none font-semibold tracking-[-0.02em]">dSentry</span>
-                <span className="mono-label text-muted-foreground mt-1 block text-[8px] tracking-[0.18em]">
-                  {t("login.subtitle")}
-                </span>
-              </span>
-            </div>
-            <div className="flex items-center gap-1">
-              <Button variant="ghost" size="icon" asChild>
-                <a
-                  href={GITHUB_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={t("misc.githubRepo")}
-                  title={t("misc.githubRepo")}
-                >
-                  <GithubIcon className="size-4" />
-                </a>
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={t("login.toggleTheme")}
-                onClick={() => setTheme(resolved === "dark" ? "light" : "dark")}
-              >
-                {resolved === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-              </Button>
-            </div>
-          </div>
-
-          {envs?.login_notify_banner && (
-            <div className="border-primary/20 bg-primary/[0.08] text-primary mx-auto mt-4 flex w-full max-w-md items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium backdrop-blur-sm">
-              <AlertCircle className="size-4 shrink-0" />
-              <span>{envs.login_notify_banner}</span>
-            </div>
-          )}
-
-          <div className="mx-auto flex w-full max-w-[410px] flex-1 flex-col justify-center py-8">
-            <div className="panel-strong relative overflow-hidden p-6 sm:p-7">
-              <div className="pointer-events-none absolute -top-28 -right-24 size-64 rounded-full bg-primary/[0.08] blur-3xl" aria-hidden />
-              <div className="relative">
-                <div className="mb-6">
-                  <div className="mb-3 flex items-center gap-2">
-                    <span className="status-dot text-success" />
-                    <span className="mono-label text-muted-foreground/70">
-                      {isPrivate ? t("login.modePrivate") : t("login.modePublic")}
-                    </span>
-                  </div>
-                  <h2 className="font-display text-[26px] leading-none font-semibold tracking-[-0.04em]">
-                    {isPrivate ? t("login.signIn") : t("login.welcome")}
-                  </h2>
-                  <p className="text-muted-foreground mt-2 text-[12px] leading-relaxed">
-                    {isPrivate ? t("login.privateDesc") : t("login.publicDesc")}
-                  </p>
-                </div>
-
-                {!isPrivate && (
-                  <div className="grid gap-2.5">
-                    {hasGithub && (
-                      <Button variant="outline" className="h-11 w-full justify-start" onClick={() => (globalThis.location.href = oauthLoginUrl("github"))}>
-                        <GithubIcon className="size-4" />
-                        {t("login.continueGithub")}
-                      </Button>
-                    )}
-                    {hasGoogle && (
-                      <Button variant="outline" className="h-11 w-full justify-start" onClick={() => (globalThis.location.href = oauthLoginUrl("google"))}>
-                        <GoogleIcon className="size-4" />
-                        {t("login.continueGoogle")}
-                      </Button>
-                    )}
-                    {!hasGithub && !hasGoogle && (
-                      <p className="border-border/60 bg-secondary/35 text-muted-foreground rounded-xl border px-3.5 py-3 text-xs">
-                        {t("login.noOAuthProviders")}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {isPrivate && (
-                  <form onSubmit={submit} className="flex flex-col gap-4">
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="username">{t("login.username")}</Label>
-                      <div className="relative">
-                        <User className="text-muted-foreground/70 absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-                        <Input
-                          id="username"
-                          autoComplete="username"
-                          value={username}
-                          onChange={(e) => setUsername(e.target.value)}
-                          className="h-11 pl-9"
-                          placeholder={t("login.usernameAdminPh")}
-                        />
-                      </div>
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor="password">{t("login.password")}</Label>
-                      <div className="relative">
-                        <KeyRound className="text-muted-foreground/70 absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-                        <Input
-                          id="password"
-                          type="password"
-                          autoComplete="current-password"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          className="h-11 pl-9"
-                          placeholder={t("login.passwordEmptyPh")}
-                        />
-                      </div>
-                    </div>
-
-                    {error && (
-                      <p className="border-destructive/25 bg-destructive/[0.07] text-destructive flex items-start gap-2 rounded-lg border px-3 py-2 text-xs">
-                        <AlertCircle className="mt-px size-3.5 shrink-0" /> {error}
-                      </p>
-                    )}
-
-                    <Button type="submit" disabled={submitting} className="mt-1 h-11 w-full justify-between px-4">
-                      <span className="flex items-center gap-2">
-                        {submitting ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-4" />}
-                        {t("login.signIn")}
-                      </span>
-                      <span className="font-mono text-[9px] tracking-[0.14em] opacity-50">ENTER</span>
-                    </Button>
-                  </form>
-                )}
-              </div>
-            </div>
-
-            {envs && (
-              <div className="mt-5">
-                <p className="mono-label text-muted-foreground/65 mb-2.5 flex items-center gap-1.5">
-                  <Globe className="size-3" /> {t("login.server")}
+    <main className="bg-card grid min-h-dvh grid-rows-[auto_1fr] md:grid-cols-2 md:grid-rows-1">
+      <section className="relative isolate flex h-[clamp(160px,27dvh,260px)] flex-col justify-between overflow-hidden bg-[#0b1d38] p-6 text-white md:h-auto md:p-[4vw]">
+        <img src="/beacon.webp" alt="" fetchPriority="high"
+          className="absolute inset-0 -z-20 size-full object-cover object-[58%_46%] md:object-[56%_center]" />
+        <div className="absolute inset-0 -z-10 bg-linear-to-b from-[#071329]/60 via-transparent to-transparent md:bg-[linear-gradient(180deg,#08132b33,transparent_22%,transparent_60%,#051329ed_100%)]" />
+        <div className="wordmark flex items-center gap-2.5 text-[27px] leading-none md:gap-3 md:text-[32px]">
+          <img src="/logo-mark-white.png" alt="" className="size-9 object-contain md:size-11" />
+          dSentry
+        </div>
+        <div className="hidden md:block">
+          <h2 className="text-[clamp(30px,3.35vw,58px)] leading-tight font-semibold tracking-[-.045em]">
+            {t("login.heroTitle")}
+          </h2>
+          <p className="mt-3 max-w-[29em] text-[clamp(15px,1.17vw,19px)] leading-relaxed text-pretty text-slate-200">
+            {t("login.heroDesc")}
+          </p>
+        </div>
+      </section>
+      <section className="relative flex flex-col px-6 sm:px-10">
+        <div className="text-muted-foreground flex h-16 items-center justify-end gap-3 md:h-23">
+          <label className="hover:text-foreground relative flex items-center gap-2 rounded-md px-1 py-2 text-[13px] font-medium focus-within:ring-2">
+            <Globe2 className="size-4" />
+            {LOCALES.find((l) => l.value === lang)?.label}
+            <ChevronDown className="size-3.5" />
+            <select aria-label={t("settings.language")} value={lang} onChange={(e) => setLang(e.target.value as Locale)}
+              className="absolute inset-0 w-full cursor-pointer opacity-0">
+              {LOCALES.map((l) => <option value={l.value} key={l.value}>{l.label}</option>)}
+            </select>
+          </label>
+          <span className="bg-border h-4 w-px" />
+          <Button size="icon-sm" variant="ghost" aria-label={t("login.toggleTheme")}
+            onClick={() => setTheme(resolved === "dark" ? "light" : "dark")}>
+            {resolved === "dark" ? <Sun className="size-[18px]" /> : <Moon className="size-[18px]" />}
+          </Button>
+        </div>
+        <div className="mx-auto flex w-full max-w-[392px] flex-1 flex-col justify-center py-4 md:py-10">
+          {envsLoading ? <Loader2 className="text-muted-foreground mx-auto size-6 animate-spin" /> : (
+            <>
+              <h1 className="text-[32px] leading-tight font-semibold tracking-[-.045em] lg:text-[36px]">{t("login.welcome")}</h1>
+              <p className="text-muted-foreground mt-2 mb-8 text-[15px]">{t("login.privateDesc")}</p>
+              {envs?.login_notify_banner && (
+                <p className="bg-info/8 text-info mb-5 flex gap-2 rounded-lg p-3 text-sm break-words">
+                  <AlertCircle className="mt-0.5 size-4 shrink-0" />{envs.login_notify_banner}
                 </p>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  <EnvFact
-                    label={t("login.mode")}
-                    value={envs.run_mode === "public" ? t("login.modePublic") : t("login.modePrivate")}
-                    accent
-                  />
-                  <EnvFact label={t("login.pushInterval")} value={t("login.minutes", { n: envs.global_push_interval })} />
-                  <EnvFact
-                    label={t("login.dataKept")}
-                    value={envs.metrics_data_lifespan.toLowerCase() === "forever" ? t("login.forever") : envs.metrics_data_lifespan}
-                  />
-                  <EnvFact label={t("login.nodesPerUser")} value={String(envs.global_node_per_user)} />
-                  <EnvFact label={t("login.devicesPerNode")} value={String(envs.global_device_per_node)} />
-                  <EnvFact label={t("login.emailNotify")} value={envs.smtp_enabled ? t("login.available") : t("login.off")} />
+              )}
+              {isPublic ? (
+                <div className="grid gap-3">
+                  {envs.oauth_providers.includes("github") && (
+                    <Button className="h-12 bg-[#172337] text-sm text-white" onClick={() => globalThis.location.assign(oauthLoginUrl("github"))}>
+                      <GithubIcon className="size-5" />{t("login.continueGithub")}
+                    </Button>
+                  )}
+                  {envs.oauth_providers.includes("google") && (
+                    <Button variant="outline" className="h-12 text-sm" onClick={() => globalThis.location.assign(oauthLoginUrl("google"))}>
+                      <GoogleIcon className="size-5" />{t("login.continueGoogle")}
+                    </Button>
+                  )}
+                  {!envs.oauth_providers.length && <p className="text-muted-foreground text-sm">{t("login.noOAuthProviders")}</p>}
                 </div>
-                <p className="text-muted-foreground/45 mt-4 text-center text-[10px] lg:hidden">{t("login.selfHosted")}</p>
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
-    </div>
+              ) : (
+                <form onSubmit={submit} className="grid gap-6">
+                  <div className="grid gap-2.5">
+                    <Label htmlFor="username">{t("login.username")}</Label>
+                    <div className="relative">
+                      <User className="field-icon" />
+                      <Input id="username" name="username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)}
+                        className="h-12 pl-11" placeholder={t("login.usernameAdminPh")} />
+                    </div>
+                  </div>
+                  <div className="grid gap-2.5">
+                    <Label htmlFor="password">{t("login.password")}</Label>
+                    <div className="relative">
+                      <LockKeyhole className="field-icon" />
+                      <Input id="password" name="password" type={visible ? "text" : "password"} autoComplete="current-password"
+                        value={password} onChange={(e) => setPassword(e.target.value)} className="h-12 px-11" placeholder={t("login.passwordEmptyPh")} />
+                      <button type="button" className="text-muted-foreground hover:text-foreground absolute inset-y-0 right-0 grid w-12 place-items-center rounded-lg"
+                        aria-label={t(visible ? "login.hide" : "login.show")} onClick={() => setVisible(!visible)}>
+                        {visible ? <EyeOff className="size-[18px]" /> : <Eye className="size-[18px]" />}
+                      </button>
+                    </div>
+                  </div>
+                  {error && <p role="alert" className="text-destructive flex items-start gap-2 text-sm"><AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}</p>}
+                  <Button type="submit" disabled={submitting} className="mt-1 h-12 w-full text-[15px]">
+                    {t("login.signIn")}
+                    {submitting ? <Loader2 className="size-4 animate-spin" /> : <ArrowRight className="size-[18px]" />}
+                  </Button>
+                </form>
+              )}
+              {facts && (
+                <Dialog>
+                  <DialogTrigger className="text-muted-foreground hover:text-foreground mx-auto mt-6 inline-flex items-center gap-2 rounded-md py-1 text-[13px] font-medium">
+                    <Server className="size-4" />{t("login.server")}<ChevronDown className="size-3.5" />
+                  </DialogTrigger>
+                  <DialogContent aria-describedby={undefined} className="sm:max-w-sm">
+                    <DialogHeader><DialogTitle>{t("login.server")}</DialogTitle></DialogHeader>
+                    <dl className="divide-y text-sm">
+                      {facts.map(([label, value]) => (
+                        <div className="flex justify-between py-3" key={label}>
+                          <dt className="text-muted-foreground">{label}</dt><dd className="font-medium">{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </DialogContent>
+                </Dialog>
+              )}
+            </>
+          )}
+        </div>
+        <footer className="text-muted-foreground flex min-h-20 flex-wrap items-center justify-center gap-3 text-[13px] md:min-h-23">
+          {envs && <><span className="flex items-center gap-2"><span className="size-1.5 rounded-full bg-emerald-500" />{t(isPublic ? "login.publicHub" : "login.privateHub")}</span><span className="bg-border mx-1 h-3.5 w-px" /></>}
+          <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" className="hover:text-foreground inline-flex items-center gap-2">
+            <GithubIcon className="size-4" />GitHub<ArrowUpRight className="-ml-1 size-3.5" />
+          </a>
+        </footer>
+      </section>
+    </main>
   );
 }

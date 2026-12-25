@@ -1,5 +1,6 @@
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Activity, AlertTriangle, ArrowLeft, Cpu, FileJson, Gauge, HardDrive, ListTree, Server, TerminalSquare } from "lucide-react";
+import { Activity, AlertTriangle, ArrowLeft, FileJson, Gauge, ListTree } from "lucide-react";
 import { updateDevice, type DeviceResponse } from "@/client";
 import { SmartBadge } from "@/components/SmartBadge";
 import { TagEditor } from "@/components/TagEditor";
@@ -30,26 +31,14 @@ interface DeviceDetailViewProps {
 function KV({ k, v, mono, title }: { k: string; v: React.ReactNode; mono?: boolean; title?: string }) {
   return (
     <div className="flex items-baseline justify-between gap-4 border-b border-border/40 py-2.5 last:border-b-0">
-      <span className="mono-label text-muted-foreground/65 shrink-0">{k}</span>
+      <span className="mono-label text-muted-foreground shrink-0">{k}</span>
       <span
-        className={cn("min-w-0 truncate text-right text-[12px]", mono && "font-mono text-[11px]")}
+        className={cn("min-w-0 truncate text-right text-[13px]", mono && "font-mono text-[11px]")}
         title={title ?? (typeof v === "string" ? v : undefined)}
       >
         {v ?? "—"}
       </span>
     </div>
-  );
-}
-
-function InfoPill({ icon: Icon, label, value, title }: { icon: typeof HardDrive; label: string; value: string; title?: string }) {
-  return (
-    <span className="border-border/55 bg-card/40 inline-flex max-w-full items-center gap-2 rounded-full border py-1.5 pr-3 pl-2.5 backdrop-blur-sm">
-      <Icon className="text-muted-foreground/70 size-3.5 shrink-0" strokeWidth={1.7} />
-      <span className="mono-label text-muted-foreground/60 shrink-0">{label}</span>
-      <span className="truncate font-mono text-[10px] font-medium" title={title}>
-        {value}
-      </span>
-    </span>
   );
 }
 
@@ -66,7 +55,11 @@ function extValue(key: string, value: unknown): string {
 
 export function DeviceDetailView({ device, nodeName, pushInterval, onBack, onChanged }: DeviceDetailViewProps) {
   const { t } = useLanguage();
-  const [tab, setTab] = useState("metrics");
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const tab = ["overview", "events", "raws"].find(v => params.get("tab") === v) ?? "metrics";
+  const from = location.state?.from;
+  const backLabel = from === "/" ? t("nav.overview") : from === "/events" ? t("nav.events") : t("nav.devices");
   // Keep the critical banner visible during this visit even after acknowledging clear_last_event.
   const [bannerEventAt, setBannerEventAt] = useState<string | null>(device.last_event_at ?? null);
   const onChangedRef = useRef(onChanged);
@@ -105,68 +98,55 @@ export function DeviceDetailView({ device, nodeName, pushInterval, onBack, onCha
   };
 
   return (
-    <div className="flex flex-col gap-5 py-5 sm:py-6">
+    <div className="flex flex-col gap-5">
       <div>
-        <Button variant="ghost" size="sm" className="text-muted-foreground -ml-2 mb-3" onClick={onBack}>
-          <ArrowLeft className="size-4" />
-          {t("nav.devices")}
+        <Button variant="ghost" size="sm" className="-ml-2 mb-3" onClick={onBack}>
+          <ArrowLeft />{backLabel}
         </Button>
-
-        <section className="panel relative overflow-hidden p-5 sm:p-6">
-          <div className="bg-grid-dense pointer-events-none absolute inset-0 opacity-25 [mask-image:radial-gradient(ellipse_75%_100%_at_0%_0%,black,transparent_70%)]" aria-hidden />
-          <div className="pointer-events-none absolute -top-24 -left-16 size-64 rounded-full bg-primary/[0.08] blur-3xl" aria-hidden />
-          <span className={cn("absolute inset-x-0 top-0 h-px bg-gradient-to-r", meta.bar)} aria-hidden />
-
-          <div className="relative flex flex-wrap items-start gap-4">
-            <span className={cn("flex size-14 shrink-0 items-center justify-center rounded-2xl border", meta.icon)}>
+        <section className="panel p-5 sm:p-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className={cn("grid size-12 shrink-0 place-items-center rounded-xl", meta.icon)}>
               <DriveGlyph className="size-7" />
             </span>
-
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display min-w-0 max-w-full text-[24px] leading-tight font-semibold tracking-[-0.035em] break-words sm:text-[28px]">
-                  {device.model_name}
-                </h1>
-                <Badge variant="outline" className={meta.badge}>
-                  {meta.label}
-                </Badge>
-                <SmartBadge device={device} showEvent={false} />
-              </div>
-              <p className="text-muted-foreground mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10px] tracking-[0.03em]">
-                <span>SN {device.serial_number}</span>
-                <span className="bg-border size-0.5 rounded-full" />
-                <span>{device.vendor || device.vendor_guess || t("device.unknownVendor")}</span>
-                {device.device_hash && (
-                  <>
-                    <span className="bg-border size-0.5 rounded-full" />
-                    <span title={device.device_hash}>#{device.device_hash.slice(0, 8)}</span>
-                  </>
-                )}
+            <div className="min-w-0 flex-1 basis-48">
+              <h1 className="text-[22px] leading-tight font-semibold tracking-[-.035em] break-words sm:text-[26px]">
+                {device.model_name || device.device_name || `#${device.id}`}
+              </h1>
+              <p className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="outline" className={meta.badge}>{meta.label}</Badge>
+                <span className="font-mono break-all">{device.serial_number}</span>
+                {device.archived && <Badge variant="secondary">{t("devices.archived")}</Badge>}
               </p>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                <InfoPill icon={HardDrive} label={t("device.capacity")} value={formatBytes(device.total_capacity_bytes)} />
-                {nodeName && <InfoPill icon={Server} label={t("device.node")} value={nodeName} />}
-                <InfoPill icon={Cpu} label={t("device.firmware")} value={device.firmware_version || "—"} />
-                <InfoPill icon={TerminalSquare} label={t("device.device")} value={device.device_name || "—"} title={device.device_name ?? undefined} />
-              </div>
             </div>
-
+            <SmartBadge device={device} showEvent={false} />
           </div>
+          <dl className="mt-5 grid grid-cols-2 gap-4 border-t pt-4 sm:grid-cols-4">
+            {[
+              [t("device.capacity"), formatBytes(device.total_capacity_bytes)],
+              [t("device.node"), nodeName],
+              [t("detail.path"), device.device_name],
+              [t("device.firmware"), device.firmware_version],
+            ].map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <dt className="text-muted-foreground text-xs">{label}</dt>
+                <dd className="mt-1 truncate text-sm font-medium" title={value ?? undefined}>{value || "—"}</dd>
+              </div>
+            ))}
+          </dl>
         </section>
       </div>
 
       {bannerEventAt && (
-        <div className="border-destructive/25 bg-destructive/[0.06] text-destructive relative flex items-center gap-3 overflow-hidden rounded-xl border px-3.5 py-2.5 text-[12px]">
+        <button onClick={() => setParams({ tab: "events" }, { replace: true, state: location.state })} className="text-left border-destructive/25 bg-destructive/[0.06] text-destructive relative flex items-center gap-3 overflow-hidden rounded-xl border px-3.5 py-2.5 text-[13px]">
           <span className="bg-destructive/10 text-destructive flex size-7 shrink-0 items-center justify-center rounded-lg">
             <AlertTriangle className="size-4" />
           </span>
           <span className="relative">{t("detail.criticalBanner", { when: formatDateTime(bannerEventAt) })}</span>
-        </div>
+        </button>
       )}
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="no-scrollbar w-full justify-start overflow-x-auto sm:w-fit">
+      <Tabs value={tab} onValueChange={v => setParams(v === "metrics" ? {} : {tab: v}, { replace: true, state: location.state })}>
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:flex sm:w-fit [&_button]:h-8">
           <TabsTrigger value="metrics">
             <Gauge className="size-3.5" /> {t("detail.tabMetrics")}
           </TabsTrigger>

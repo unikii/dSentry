@@ -17,12 +17,11 @@ export function OAuthCallbackPage() {
   const { signIn } = useAuth();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
-  const started = useRef(false);
+  // StrictMode re-runs effects in development. Exchange each single-use
+  // authorization code once, but allow the second effect to await it.
+  const request = useRef<ReturnType<typeof oauthCallback> | null>(null);
 
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-
     const oauthError = params.get("error");
     if (oauthError) {
       setError(params.get("error_description") || oauthError);
@@ -41,16 +40,15 @@ export function OAuthCallbackPage() {
     let cancelled = false;
     const redirectUri = `${globalThis.location.origin}/oauth/callback/${p}`;
 
-    unwrap(
-      oauthCallback({
-        path: { provider: p },
-        query: { code, state, redirect_uri: redirectUri },
-      }),
-    )
+    request.current ??= oauthCallback({
+      path: { provider: p },
+      query: { code, state, redirect_uri: redirectUri },
+    });
+    unwrap(request.current)
       .then((res) => {
         if (cancelled) return;
         signIn(res.token, res.user);
-        navigate("/devices", { replace: true });
+        navigate("/", { replace: true });
       })
       .catch((e) => {
         if (cancelled) return;

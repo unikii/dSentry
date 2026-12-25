@@ -9,8 +9,6 @@ export interface DeviceTypeMeta {
   label: string;
   /** tailwind classes for the accent badge */
   badge: string;
-  /** tailwind gradient stops for the card top accent bar */
-  bar: string;
   /** tailwind classes for the card glyph tile */
   icon: string;
 }
@@ -19,31 +17,26 @@ export const DEVICE_TYPE_META: Record<string, DeviceTypeMeta> = {
   nvme: {
     label: "NVMe",
     badge: "border-nvme/25 bg-nvme/10 text-nvme",
-    bar: "from-nvme/80 via-nvme/25 to-transparent",
     icon: "border-nvme/20 bg-nvme/[0.08] text-nvme",
   },
   ata_ssd: {
     label: "SATA SSD",
     badge: "border-ata-ssd/25 bg-ata-ssd/10 text-ata-ssd",
-    bar: "from-ata-ssd/80 via-ata-ssd/25 to-transparent",
     icon: "border-ata-ssd/20 bg-ata-ssd/[0.08] text-ata-ssd",
   },
   ata_hdd: {
     label: "SATA HDD",
     badge: "border-ata-hdd/25 bg-ata-hdd/10 text-ata-hdd",
-    bar: "from-ata-hdd/80 via-ata-hdd/25 to-transparent",
     icon: "border-ata-hdd/20 bg-ata-hdd/[0.08] text-ata-hdd",
   },
   scsi_ssd: {
     label: "SCSI SSD",
     badge: "border-scsi-ssd/25 bg-scsi-ssd/10 text-scsi-ssd",
-    bar: "from-scsi-ssd/80 via-scsi-ssd/25 to-transparent",
     icon: "border-scsi-ssd/20 bg-scsi-ssd/[0.08] text-scsi-ssd",
   },
   scsi_hdd: {
     label: "SCSI HDD",
     badge: "border-scsi-hdd/25 bg-scsi-hdd/10 text-scsi-hdd",
-    bar: "from-scsi-hdd/80 via-scsi-hdd/25 to-transparent",
     icon: "border-scsi-hdd/20 bg-scsi-hdd/[0.08] text-scsi-hdd",
   },
 };
@@ -52,7 +45,6 @@ export function deviceTypeMeta(type?: string | null): DeviceTypeMeta {
   return DEVICE_TYPE_META[type ?? ""] ?? {
     label: (type ?? "unknown").toUpperCase(),
     badge: "border-border/70 bg-secondary/70 text-muted-foreground",
-    bar: "from-muted-foreground/60 via-muted-foreground/20 to-transparent",
     icon: "border-border/70 bg-secondary/70 text-muted-foreground",
   };
 }

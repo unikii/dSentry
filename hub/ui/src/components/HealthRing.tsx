@@ -1,62 +1,46 @@
-import { cn } from "@/lib/utils";
+import { Link } from "react-router-dom";
+import type { DeviceSummary } from "@/client";
+import { useLanguage } from "@/context/lang-context";
+import { healthCategories, healthColors } from "@/lib/fleet";
 
-type RingTone = "success" | "warning" | "danger" | "primary";
-
-const TONE_CLASS: Record<RingTone, string> = {
-  success: "text-success",
-  warning: "text-warning",
-  danger: "text-destructive",
-  primary: "text-primary",
-};
-
-interface HealthRingProps {
-  value: number;
-  size?: number;
-  stroke?: number;
-  tone?: RingTone;
-  label?: string;
-  className?: string;
-}
-
-export function HealthRing({ value, size = 56, stroke = 5, tone = "success", label, className }: HealthRingProps) {
-  const clamped = Math.max(0, Math.min(100, value));
-  const radius = (size - stroke) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (clamped / 100) * circumference;
-
+export function HealthRing({ summary }: { summary: DeviceSummary }) {
+  const { t, lang } = useLanguage();
+  const segments = healthCategories.filter(key => summary[key] > 0);
+  const percent = (value: number) => summary.total ? value * 100 / summary.total : 0;
+  const rate = new Intl.NumberFormat(lang, { style: "percent", maximumFractionDigits: 1 })
+    .format(summary.total ? summary.healthy / summary.total : 0);
   return (
-    <div
-      className={cn("relative shrink-0", TONE_CLASS[tone], className)}
-      style={{ width: size, height: size }}
-      role="img"
-      aria-label={`${Math.round(clamped)}%`}
-    >
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="-rotate-90">
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeOpacity={0.14}
-          strokeWidth={stroke}
-        />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={stroke}
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-          className="transition-[stroke-dashoffset] duration-700 ease-out"
-        />
-      </svg>
-      <span className="absolute inset-0 flex items-center justify-center font-mono text-[10px] font-semibold tracking-tight tabular-nums">
-        {label ?? `${Math.round(clamped)}%`}
-      </span>
-    </div>
+    <section className="panel @container flex min-w-0 flex-col p-5 sm:p-6">
+      <h2 className="section-title">{t("overview.health")}</h2>
+      <div className="mt-4 flex flex-1 flex-col items-center justify-evenly gap-4 @[300px]:flex-row @[360px]:gap-7">
+        <div className="relative w-[min(170px,48%)] shrink-0">
+          <svg viewBox="0 0 120 120" aria-hidden className="w-full -rotate-90 fill-none" strokeWidth="12">
+            <circle cx="60" cy="60" r="53" stroke="var(--secondary)" />
+            {segments.map((key, i) => {
+              const size = percent(summary[key]);
+              const offset = percent(segments.slice(0, i).reduce((n, k) => n + summary[k], 0));
+              const gap = segments.length > 1 ? Math.min(0.9, size / 3) : 0;
+              return <circle key={key} cx="60" cy="60" r="53" pathLength="100" stroke={healthColors[key]}
+                strokeDasharray={`${size - gap} 100`} strokeDashoffset={-offset} />;
+            })}
+          </svg>
+          <div className="absolute inset-0 flex flex-col items-center justify-center">
+            <strong className="text-[27px] leading-tight font-semibold tracking-[-.04em] @[340px]:text-[32px]">
+              {rate}
+            </strong>
+            <span className="text-muted-foreground text-xs">{t("health.healthy")}</span>
+          </div>
+        </div>
+        <div className="grid w-full gap-0.5 @[300px]:max-w-[190px]">
+          {healthCategories.map(key => (
+            <Link to={`/devices?health=${key}`} key={key}
+              className="text-muted-foreground hover:bg-secondary flex items-center gap-2.5 rounded-md px-1.5 py-2 text-[13px]">
+              <span className="size-2.5 shrink-0 rounded-full" style={{background:healthColors[key]}} />
+              {t(`health.${key}`)}<span className="text-foreground ml-auto font-semibold">{summary[key]}</span>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }

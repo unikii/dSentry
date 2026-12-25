@@ -310,6 +310,29 @@ async def _update_device_meta(
     )
 
 
+# The summary, health filters and priority sort must agree even when a
+# drive passes SMART but trips an attribute threshold.
+_HEALTH = """CASE
+    WHEN d.smart_status = 1 OR d.threshold_status = 2 THEN 'critical'
+    WHEN d.threshold_status = 1 THEN 'warning'
+    WHEN d.smart_status = 0 AND d.smart_enabled THEN 'healthy'
+    ELSE 'unknown' END"""
+
+
+async def device_summary(db: Connection, user_id: int) -> dict[str, int]:
+    cursor = await db.execute(
+        f"""SELECT {_HEALTH} AS health, COUNT(*) AS n, TOTAL(d.total_capacity_bytes) AS capacity
+            FROM device d WHERE d.user_id = ? AND d.archived = 0 GROUP BY health""",
+        (user_id,),
+    )
+    summary = dict(total=0, capacity_bytes=0, healthy=0, warning=0, critical=0, unknown=0)
+    for row in await cursor.fetchall():
+        summary[row["health"]] = row["n"]
+        summary["total"] += row["n"]
+        summary["capacity_bytes"] += int(row["capacity"])
+    return summary
+
+
 async def list_devices(
     db: Connection,
     user_id: int,
@@ -321,6 +344,7 @@ async def list_devices(
     keyword: str | None = None,
     sort_by: str = "reg_at",
     sort_order: str = "desc",
+    health: str | None = None,
 ) -> tuple[list[dict], int]:
     offset = paginate_offset(pnum, plimit)
     conditions = ["d.user_id = ?"]
@@ -359,12 +383,18 @@ async def list_devices(
             # return no devices, not every device owned by the user.
             conditions.append("1 = 0")
 
+    if health == "attention":
+        conditions.append(f"({_HEALTH}) IN ('critical', 'warning')")
+    elif health:
+        conditions.append(f"({_HEALTH}) = ?")
+        params.append(health)
+
     if device_type:
         conditions.append("d.device_type = ?")
         params.append(device_type)
 
     if keyword:
-        # Keyword covers model name and tags (JSON array of UTF-8 strings).
+        # Keyword covers model name, serial number, path and tags (JSON array of UTF-8 strings).
         # Cap token count to prevent SQLite query-complexity abuse.
         tokens = [
             t for t in re.split(r"[\s,，、]+", keyword.strip()) if t
@@ -372,11 +402,12 @@ async def list_devices(
         for tok in tokens:
             kw = f"%{escape_like(tok)}%"
             conditions.append(
-                "(d.model_name LIKE ? ESCAPE '\\' OR EXISTS ("
+                "(d.model_name LIKE ? ESCAPE '\\' OR d.serial_number LIKE ? ESCAPE '\\' "
+                "OR d.device_name LIKE ? ESCAPE '\\' OR EXISTS ("
                 "SELECT 1 FROM json_each(CASE WHEN json_valid(d.tags) THEN d.tags ELSE '[]' END) "
                 "WHERE value LIKE ? ESCAPE '\\'))"
             )
-            params.extend([kw, kw])
+            params.extend([kw, kw, kw, kw])
 
     where = " AND ".join(conditions)
 
@@ -390,7 +421,7 @@ async def list_devices(
     query = f'''
         SELECT d.* FROM device d
         WHERE {where}
-        ORDER BY {sort_column} {direction}
+        ORDER BY {sort_column} {direction}, d.id DESC
         LIMIT ? OFFSET ?
     '''
     params.extend([plimit, offset])
@@ -598,6 +629,7 @@ async def push_raws(
 _ALLOWED_SORT_COLUMNS = {
     "reg_at": "d.reg_at",
     "capacity": "d.total_capacity_bytes",
+    "health": f"CASE ({_HEALTH}) WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 WHEN 'unknown' THEN 1 ELSE 0 END",
 }
 
 

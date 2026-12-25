@@ -21,6 +21,7 @@ export function usePagedList<T extends WithId>(
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const requestRef = useRef(0);
   const errorMessageRef = useRef(errorMessage);
   errorMessageRef.current = errorMessage;
@@ -31,14 +32,16 @@ export function usePagedList<T extends WithId>(
     try {
       const payload = await unwrap(fetcher());
       if (requestId !== requestRef.current) return;
+      setFailed(false);
       setItems(payload.items);
       setTotal(payload.total);
       setPages(payload.pages);
     } catch (e) {
       if (requestId !== requestRef.current) return;
+      setFailed(true);
       toastError(e, errorMessageRef.current);
     } finally {
-      if (!silent && requestId === requestRef.current) setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   }, [fetcher]);
 
@@ -53,14 +56,5 @@ export function usePagedList<T extends WithId>(
     setItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
   }, []);
 
-  const removeItem = useCallback((id: number) => {
-    setItems((prev) => prev.filter((x) => x.id !== id));
-    setTotal((t) => {
-      const next = Math.max(0, t - 1);
-      if (next === 0) setPages(0);
-      return next;
-    });
-  }, []);
-
-  return { items, total, pages, loading, reload: load, patchItem, removeItem };
+  return { items, total, pages, loading, failed, reload: load, patchItem };
 }

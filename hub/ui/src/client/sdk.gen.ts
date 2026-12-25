@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ActEventData, ActEventErrors, ActEventResponses, ArchiveDeviceData, ArchiveDeviceErrors, ArchiveDeviceResponses, CreateAlertData, CreateAlertErrors, CreateAlertResponses, CreateNodeData, CreateNodeResponses, DeleteAlertData, DeleteAlertErrors, DeleteAlertResponses, DeleteNodeData, DeleteNodeErrors, DeleteNodeResponses, DeleteUserData, DeleteUserErrors, DeleteUserResponses, GetDeviceData, GetDeviceErrors, GetDeviceEventsData, GetDeviceEventsErrors, GetDeviceEventsResponses, GetDeviceMetricsData, GetDeviceMetricsErrors, GetDeviceMetricsResponses, GetDeviceRawData, GetDeviceRawErrors, GetDeviceRawResponses, GetDeviceRawsData, GetDeviceRawsErrors, GetDeviceRawsResponses, GetDeviceResponses, GetEnvsData, GetEnvsResponses, GetNodeConfigData, GetNodeConfigErrors, GetNodeConfigResponses, GetNodeData, GetNodeErrors, GetNodeResponses, GetUserData, GetUserErrors, GetUserResponses, HealthCheckData, HealthCheckResponses, ListAlertsData, ListAlertsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListNodesData, ListNodesErrors, ListNodesResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, OauthCallbackData, OauthCallbackErrors, OauthCallbackResponses, OauthLoginData, OauthLoginErrors, OauthLoginResponses, PushEventsData, PushEventsErrors, PushEventsResponses, PushMetasData, PushMetasErrors, PushMetasResponses, PushMetricsData, PushMetricsErrors, PushMetricsResponses, PushRawsData, PushRawsErrors, PushRawsResponses, RegisterDevicesData, RegisterDevicesErrors, RegisterDevicesResponses, RegisterNodeData, RegisterNodeErrors, RegisterNodeResponses, TestAlertData, TestAlertErrors, TestAlertResponses, UnarchiveDeviceData, UnarchiveDeviceErrors, UnarchiveDeviceResponses, UpdateAlertData, UpdateAlertErrors, UpdateAlertResponses, UpdateDeviceData, UpdateDeviceErrors, UpdateDeviceResponses, UpdateNodeData, UpdateNodeErrors, UpdateNodeResponses, UpdateUserData, UpdateUserErrors, UpdateUserResponses } from './types.gen';
+import type { ActEventData, ActEventErrors, ActEventResponses, ArchiveDeviceData, ArchiveDeviceErrors, ArchiveDeviceResponses, CreateAlertData, CreateAlertErrors, CreateAlertResponses, CreateNodeData, CreateNodeResponses, DeleteAlertData, DeleteAlertErrors, DeleteAlertResponses, DeleteNodeData, DeleteNodeErrors, DeleteNodeResponses, DeleteUserData, DeleteUserErrors, DeleteUserResponses, GetDeviceData, GetDeviceErrors, GetDeviceEventsData, GetDeviceEventsErrors, GetDeviceEventsResponses, GetDeviceMetricsData, GetDeviceMetricsErrors, GetDeviceMetricsResponses, GetDeviceRawData, GetDeviceRawErrors, GetDeviceRawResponses, GetDeviceRawsData, GetDeviceRawsErrors, GetDeviceRawsResponses, GetDeviceResponses, GetDeviceSummaryData, GetDeviceSummaryResponses, GetEnvsData, GetEnvsResponses, GetFleetTemperaturesData, GetFleetTemperaturesErrors, GetFleetTemperaturesResponses, GetNodeConfigData, GetNodeConfigErrors, GetNodeConfigResponses, GetNodeData, GetNodeErrors, GetNodeResponses, GetUserData, GetUserErrors, GetUserResponses, HealthCheckData, HealthCheckResponses, ListAlertsData, ListAlertsResponses, ListDevicesData, ListDevicesErrors, ListDevicesResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListNodesData, ListNodesErrors, ListNodesResponses, LoginData, LoginErrors, LoginResponses, LogoutData, LogoutResponses, OauthCallbackData, OauthCallbackErrors, OauthCallbackResponses, OauthLoginData, OauthLoginErrors, OauthLoginResponses, PushEventsData, PushEventsErrors, PushEventsResponses, PushMetasData, PushMetasErrors, PushMetasResponses, PushMetricsData, PushMetricsErrors, PushMetricsResponses, PushRawsData, PushRawsErrors, PushRawsResponses, RegisterDevicesData, RegisterDevicesErrors, RegisterDevicesResponses, RegisterNodeData, RegisterNodeErrors, RegisterNodeResponses, TestAlertData, TestAlertErrors, TestAlertResponses, UnarchiveDeviceData, UnarchiveDeviceErrors, UnarchiveDeviceResponses, UpdateAlertData, UpdateAlertErrors, UpdateAlertResponses, UpdateDeviceData, UpdateDeviceErrors, UpdateDeviceResponses, UpdateNodeData, UpdateNodeErrors, UpdateNodeResponses, UpdateUserData, UpdateUserErrors, UpdateUserResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -219,6 +219,24 @@ export const pushMetas = <ThrowOnError extends boolean = false>(options: Options
 export const listDevices = <ThrowOnError extends boolean = false>(options?: Options<ListDevicesData, ThrowOnError>): RequestResult<ListDevicesResponses, ListDevicesErrors, ThrowOnError> => (options?.client ?? client).get<ListDevicesResponses, ListDevicesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/devices',
+    ...options
+});
+
+/**
+ * Get Device Summary
+ */
+export const getDeviceSummary = <ThrowOnError extends boolean = false>(options?: Options<GetDeviceSummaryData, ThrowOnError>): RequestResult<GetDeviceSummaryResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetDeviceSummaryResponses, unknown, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/devices/summary',
+    ...options
+});
+
+/**
+ * Fleet Temperatures
+ */
+export const getFleetTemperatures = <ThrowOnError extends boolean = false>(options?: Options<GetFleetTemperaturesData, ThrowOnError>): RequestResult<GetFleetTemperaturesResponses, GetFleetTemperaturesErrors, ThrowOnError> => (options?.client ?? client).get<GetFleetTemperaturesResponses, GetFleetTemperaturesErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/devices/temperatures',
     ...options
 });
 

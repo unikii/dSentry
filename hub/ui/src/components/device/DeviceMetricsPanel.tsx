@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChartColumn, X } from "lucide-react";
+import { ChartColumn } from "lucide-react";
 import { getDeviceMetrics } from "@/client";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { unwrap } from "@/lib/api";
@@ -130,6 +131,8 @@ const USAGE_TAB_KEYS: Record<UsageRange, MessageKey> = {
 export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPanelProps) {
   const { t, lang } = useLanguage();
   const [latest, setLatest] = useState<MetricSample | null>(null);
+  const [latestFailed, setLatestFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [loadingLatest, setLoadingLatest] = useState(true);
 
   const [speedRange, setSpeedRange] = useState<ChartRange>("day");
@@ -159,6 +162,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
   useEffect(() => {
     let cancelled = false;
     setLoadingLatest(true);
+    setLatestFailed(false);
     setLatest(null);
     setSpeedRaw(null);
     setUsageRaw(null);
@@ -170,7 +174,10 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
         if (!cancelled) setLatest(res.items?.[0] ?? null);
       })
       .catch((e) => {
-        if (!cancelled) toastError(e, tStatic("metrics.failedLatest"));
+        if (!cancelled) {
+          setLatestFailed(true);
+          toastError(e, tStatic("metrics.failedLatest"));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingLatest(false);
@@ -178,12 +185,13 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     return () => {
       cancelled = true;
     };
-  }, [deviceId]);
+  }, [deviceId, retry]);
 
   /* ---- speed series (computed from cumulative totals) ---- */
   useEffect(() => {
     if (!throughputOpen || !hasTotals) return;
     let cancelled = false;
+    setSpeedRaw(null);
     setLoadingSpeeds(true);
     const period = RANGE_PERIOD[speedRange];
     const q = (metric: string) =>
@@ -213,6 +221,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
   useEffect(() => {
     if (!hasTotals || (usageRange === "hour" && !hourlyUsageEnabled)) return;
     let cancelled = false;
+    setUsageRaw(null);
     setLoadingUsage(true);
     unwrap<MetricsQueryResult>(
       getDeviceMetrics({
@@ -238,6 +247,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
   useEffect(() => {
     if (!historyMetric) return;
     let cancelled = false;
+    setHistoryRaw([]);
     setLoadingHistory(true);
     unwrap<MetricsQueryResult>(
       getDeviceMetrics({
@@ -295,12 +305,65 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
 
   return (
     <div className="flex flex-col gap-5">
+      {/* -------- latest values -------- */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <p className="section-title flex items-center gap-2">
+            {t("metrics.latest")}
+          </p>
+          {latest?.time && (
+            <span className="text-muted-foreground text-xs" title={fullLabelFor(sampleTime(latest))}>
+              {formatDateTime(latest.time)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {loadingLatest ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <Skeleton key={i} className="h-[86px]" />
+          ))}
+        </div>
+      ) : latestFailed ? (
+        <div className="panel text-muted-foreground flex flex-col items-center gap-4 p-10 text-sm">
+          {t("metrics.failedLatest")}
+          <Button variant="outline" onClick={() => setRetry(n => n + 1)}>{t("common.retry")}</Button>
+        </div>
+      ) : visibleMetrics.length === 0 ? (
+        <div className="border-border/55 bg-card/25 text-muted-foreground rounded-2xl border border-dashed py-12 text-center text-[13px]">
+          {t("metrics.noMetrics")}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+          {visibleMetrics.map((f) => {
+            const raw = toNum(latest?.[f.name]);
+            return (
+              <div key={f.name} className={cn("panel group p-3 sm:p-4", isChartable(f.name) && "panel-hover")} title={f.description}>
+                <p className="text-muted-foreground pr-5 text-xs">{f.label}</p>
+                <p className="mt-1.5 break-words text-lg font-semibold tracking-tight">{formatMetricValue(f.name, raw)}</p>
+                {metricUnit(f.name) === "bytes" && raw != null && (
+                  <p className="text-muted-foreground mt-1 text-xs" title={t("metrics.siNote")}>{formatSiMetricValue(f.name, raw)}</p>
+                )}
+                {isChartable(f.name) && (
+                  <button type="button" aria-label={t("metrics.showHistory", { name: f.label })}
+                    className="text-muted-foreground hover:text-primary absolute inset-0 rounded-xl hover:bg-primary/3"
+                    onClick={() => setHistoryMetric(f.name)}>
+                    <ChartColumn className="absolute top-4 right-3 size-4" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* -------- per-period I/O usage -------- */}
       {!loadingLatest && hasTotals && (
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3">
-            <p className="mono-label text-foreground/80 flex items-center gap-2">
-              <span className="bg-primary size-1.5 rounded-full" /> {t("metrics.dataTitle")}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="section-title flex items-center gap-2">
+              {t("metrics.dataTitle")}
             </p>
             <RangeTabs
               value={usageRange}
@@ -343,7 +406,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
           {throughputOpen && (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="mono-label text-foreground/80 flex items-center gap-2">
+                <p className="section-title flex items-center gap-2">
                   <span className="bg-chart-2 size-1.5 rounded-full" /> {t("metrics.throughput")}
                 </p>
                 <RangeTabs value={speedRange} onChange={setSpeedRange} />
@@ -375,86 +438,11 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
         </div>
       )}
 
-      {/* -------- latest values -------- */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-2.5">
-          <p className="mono-label text-foreground/80 flex items-center gap-2">
-            <span className="status-dot text-success" /> {t("metrics.latest")}
-          </p>
-          {latest?.time && (
-            <span className="text-muted-foreground/70 font-mono text-[10px]" title={fullLabelFor(sampleTime(latest))}>
-              {formatDateTime(latest.time)}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {loadingLatest ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <Skeleton key={i} className="h-[86px]" />
-          ))}
-        </div>
-      ) : visibleMetrics.length === 0 ? (
-        <div className="border-border/55 bg-card/25 text-muted-foreground rounded-2xl border border-dashed py-12 text-center text-[13px]">
-          {t("metrics.noMetrics")}
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {visibleMetrics.map((f) => {
-            const raw = toNum(latest?.[f.name]);
-            const active = historyMetric === f.name;
-            return (
-              <div
-                key={f.name}
-                className={cn(
-                  "group border-border/55 bg-card/40 relative overflow-hidden rounded-2xl border p-3.5 backdrop-blur-sm transition-[border-color,background-color,box-shadow] duration-300 hover:border-border hover:bg-card/65",
-                  active && "border-primary/45 bg-primary/[0.04] ring-1 ring-primary/15",
-                )}
-                title={f.description}
-              >
-                <span className={cn("bg-border/80 absolute inset-y-3 left-0 w-[2px] rounded-full transition-colors", active && "bg-primary")} aria-hidden />
-                <p className="text-muted-foreground truncate pl-1.5 text-[11px]">{f.label}</p>
-                <p className="tnum mt-1.5 truncate pl-1.5 font-display text-[19px] leading-none font-semibold tracking-[-0.02em]">
-                  {formatMetricValue(f.name, raw)}
-                </p>
-                {metricUnit(f.name) === "bytes" && raw != null && (
-                  <p className="text-muted-foreground/60 mt-1 truncate pl-1.5 font-mono text-[9px]" title={t("metrics.siNote")}>
-                    {formatSiMetricValue(f.name, raw)}
-                  </p>
-                )}
-                {isChartable(f.name) && (
-                  <button
-                    type="button"
-                    aria-label={t("metrics.showHistory", { name: f.label })}
-                    className={cn(
-                      "bg-secondary/80 text-muted-foreground hover:bg-primary hover:text-primary-foreground absolute top-2 right-2 cursor-pointer rounded-lg p-1.5 shadow-sm transition-[background-color,color,opacity] focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100",
-                      active && "bg-primary text-primary-foreground opacity-100 shadow-md",
-                    )}
-                    onClick={() => setHistoryMetric(active ? null : f.name)}
-                  >
-                    <ChartColumn className="size-3.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* -------- history chart -------- */}
       {historyMetric && (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="mono-label text-foreground/80 flex items-center gap-2">
-              <span className="bg-chart-3 size-1.5 rounded-full" />
-              {t("metrics.history", { name: metricLabel(historyMetric) })}
-              <Button variant="ghost" size="icon-sm" aria-label={t("metrics.closeHistory")} onClick={() => setHistoryMetric(null)}>
-                <X className="size-3.5" />
-              </Button>
-            </p>
+        <Dialog open onOpenChange={open => { if (!open) setHistoryMetric(null); }}>
+          <DialogContent aria-describedby={undefined} className="sm:max-w-2xl">
+            <DialogTitle className="pr-6">{t("metrics.history", { name: metricLabel(historyMetric) })}</DialogTitle>
             <RangeTabs value={historyRange} onChange={setHistoryRange} />
-          </div>
           <MetricChart
             title={metricLabel(historyMetric)}
             data={history}
@@ -463,7 +451,8 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
             formatValue={(v) => formatMetricValue(historyMetric, v)}
             formatAxis={(v) => formatAxisValue(historyMetric, v)}
           />
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

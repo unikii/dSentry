@@ -57,3 +57,18 @@ class DeviceUpdateRequest(BaseModel):
     # "has unhandled event" marker (last_event_at).
     clear_last_event: bool | None = None
 
+
+
+class DeviceSummary(BaseModel):
+    total: int
+    capacity_bytes: int
+    healthy: int
+    warning: int
+    critical: int
+    unknown: int
+
+
+class TemperaturePoint(BaseModel):
+    time: int
+    average: float | None
+    highest: float | None

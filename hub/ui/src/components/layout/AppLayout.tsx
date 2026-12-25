@@ -1,382 +1,152 @@
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useEffect, useRef } from "react";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import {
-  Activity,
-  Bell,
-  ChevronRight,
-  HardDrive,
-  LogOut,
-  Moon,
-  PanelLeftClose,
-  PanelRightClose,
-  Server,
-  Settings,
-  Sun,
+  Activity, Bell, HardDrive, LayoutDashboard, LogOut, Moon, PanelLeftClose, PanelRightClose,
+  Server, Settings, Sun,
 } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { usePrefs } from "@/context/prefs-context";
-import { useLanguage, type MessageKey } from "@/context/lang-context";
+import { useLanguage } from "@/context/lang-context";
 import { useEnvs } from "@/context/envs-context";
 import { useTheme } from "@/context/theme-context";
-import { LogoMark } from "@/components/Logo";
 import { GithubIcon } from "@/components/GithubIcon";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { GITHUB_URL } from "@/lib/api";
-import { useNow } from "@/lib/use-now";
 import { cn } from "@/lib/utils";
 
-const NAV_ITEMS: { to: string; labelKey: MessageKey; icon: typeof HardDrive }[] = [
-  { to: "/devices", labelKey: "nav.devices", icon: HardDrive },
-  { to: "/nodes", labelKey: "nav.nodes", icon: Server },
-  { to: "/events", labelKey: "nav.events", icon: Activity },
-  { to: "/alerts", labelKey: "nav.alerts", icon: Bell },
-  { to: "/settings", labelKey: "nav.settings", icon: Settings },
-];
+const links = [
+  ["/", "nav.overview", LayoutDashboard],
+  ["/devices", "nav.devices", HardDrive],
+  ["/nodes", "nav.nodes", Server],
+  ["/events", "nav.events", Activity],
+  ["/alerts", "nav.alerts", Bell],
+  ["/settings", "nav.settings", Settings],
+] as const;
 
-const SECTION_KEYS: Record<string, MessageKey> = {
-  devices: "nav.devices",
-  nodes: "nav.nodes",
-  events: "nav.events",
-  alerts: "nav.alerts",
-  settings: "nav.settings",
-};
-
-function Logo({ slim }: { slim: boolean }) {
+function Navigation({ mobile = false, slim = false }: { mobile?: boolean; slim?: boolean }) {
   const { t } = useLanguage();
   return (
-    <div className={cn("flex items-center gap-3", slim && "justify-center")}>
-      <span className="relative flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/[0.08] shadow-[inset_0_1px_0_0_oklch(1_0_0/0.08),0_10px_30px_-18px_var(--primary)]">
-        <LogoMark className="size-7" />
-        <span className="bg-primary absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-card" />
-      </span>
-      {!slim && (
-        <span className="min-w-0 leading-tight">
-          <span className="font-display block text-[17px] font-semibold tracking-[-0.02em]">dSentry</span>
-          <span className="mono-label text-muted-foreground mt-0.5 block text-[9px] tracking-[0.2em]">
-            {t("misc.appTagline")}
-          </span>
-        </span>
-      )}
-    </div>
+    <nav aria-label={t("nav.workspace")} className={mobile
+      ? "bg-card fixed inset-x-0 bottom-0 z-40 flex border-t px-0.5 py-1 pb-[calc(.25rem+env(safe-area-inset-bottom))] md:hidden"
+      : "grid shrink-0 gap-1 px-3"}>
+      {links.map(([to, key, Icon], index) => (
+        <div key={to} className={mobile ? "min-w-0 flex-auto" : undefined}>
+          {!mobile && (index === 0 || index === 4) && (
+            slim ? <div className="mx-2 my-3 h-px bg-white/12" /> :
+              <p className={cn("mb-2.5 px-3 text-[10px] font-semibold tracking-[.15em] text-[#92a5c1] uppercase", index === 4 && "mt-6")}>
+                {t(index === 0 ? "nav.monitor" : "nav.manage")}
+              </p>
+          )}
+          <NavLink to={to} title={t(key)} aria-label={t(key)} className={({ isActive }) => cn(
+            "flex items-center rounded-lg font-medium transition-colors",
+            mobile ? "flex-col gap-1 px-0.5 py-2 text-[10px]" : "h-11 gap-3 px-3 text-sm",
+            slim && "justify-center px-0",
+            mobile ? (isActive ? "text-primary" : "text-muted-foreground") :
+              isActive ? "bg-white/12 text-white [&_svg]:text-[#ff915c]" : "text-[#c1cee1] hover:bg-white/6 hover:text-white",
+          )}>
+            <Icon className="size-[19px] shrink-0" />
+            {!slim && <span className="max-w-full truncate">{t(key)}</span>}
+          </NavLink>
+        </div>
+      ))}
+    </nav>
   );
 }
 
-function SidebarIconButton({
-  label,
-  children,
-  onClick,
-  href,
-}: {
-  label: string;
-  children: React.ReactNode;
-  onClick?: () => void;
-  href?: string;
-}) {
-  const cls =
-    "text-muted-foreground hover:bg-accent/70 hover:text-foreground flex size-9 cursor-pointer items-center justify-center rounded-lg transition-colors";
-  const button = href ? (
-    <a href={href} target="_blank" rel="noopener noreferrer" aria-label={label} className={cls}>
-      {children}
-    </a>
-  ) : (
-    <button type="button" onClick={onClick} aria-label={label} className={cls}>
-      {children}
-    </button>
-  );
-
+function Brand({ slim = false }: { slim?: boolean }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
+    <Link to="/" aria-label="dSentry" className="wordmark flex items-center justify-center gap-2.5 text-[24px] text-white">
+      <img src="/logo-mark-white.png" alt="" className="size-8 object-contain" />
+      {!slim && "dSentry"}
+    </Link>
   );
 }
 
-function NavColumn() {
-  const { navSide, navSlim, setNavSlim } = usePrefs();
-  const { signOut, user } = useAuth();
-  const { envs } = useEnvs();
+const utility = "grid size-9 cursor-pointer place-items-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white";
+
+function Tools() {
+  const { t } = useLanguage();
+  const { signOut } = useAuth();
   const { resolved, setTheme } = useTheme();
-  const { t } = useLanguage();
-  const navigate = useNavigate();
-  const slim = navSlim;
-  const iconSide = navSide === "right" ? "left" : "right";
-
-  const logout = () => {
-    signOut();
-    navigate("/login", { replace: true });
-  };
-
-  const modeLabel = envs?.run_mode === "public" ? t("login.modePublic") : t("login.modePrivate");
-
   return (
-    <aside
-      className={cn(
-        "panel-strong relative z-20 m-3 hidden h-[calc(100dvh-1.5rem)] shrink-0 flex-col overflow-hidden transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] md:flex",
-        slim ? "w-[82px]" : "w-[250px]",
-      )}
-    >
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-primary/[0.09] to-transparent" aria-hidden />
-      <div className="pointer-events-none absolute -top-16 -left-20 size-52 rounded-full bg-primary/10 blur-3xl" aria-hidden />
+    <>
+      <a className={utility} href={GITHUB_URL} target="_blank" rel="noopener noreferrer" title={t("misc.githubRepo")} aria-label={t("misc.githubRepo")}>
+        <GithubIcon className="size-[17px]" />
+      </a>
+      <button className={utility} onClick={() => setTheme(resolved === "dark" ? "light" : "dark")} title={t("login.toggleTheme")} aria-label={t("login.toggleTheme")}>
+        {resolved === "dark" ? <Sun className="size-[18px]" /> : <Moon className="size-[18px]" />}
+      </button>
+      <button className={utility} onClick={() => signOut()} aria-label={t("nav.logout")} title={t("nav.logout")}>
+        <LogOut className="size-[18px]" />
+      </button>
+    </>
+  );
+}
 
-      <div className={cn("relative flex items-center px-4 pt-5 pb-4", slim ? "justify-center px-2" : "justify-between")}>
-        <Logo slim={slim} />
+function Sidebar() {
+  const { navSide, navSlim: slim, setNavSlim } = usePrefs();
+  const { user } = useAuth();
+  const { envs } = useEnvs();
+  const { t } = useLanguage();
+  const collapse = t(slim ? "nav.expandNav" : "nav.collapseNav");
+  const Toggle = (navSide === "left") !== slim ? PanelLeftClose : PanelRightClose;
+  return (
+    <aside className={cn("no-scrollbar hidden shrink-0 flex-col overflow-y-auto bg-[#0e1e36] text-white md:flex", slim ? "w-[72px]" : "w-[216px] xl:w-[232px]")}>
+      <div className={cn("flex shrink-0 items-center justify-between pt-6 pb-9 pr-4 pl-6", slim && "flex-col gap-3 px-0 pb-2")}>
+        <Brand slim={slim} />
+        <button type="button" className={utility} title={collapse} aria-label={collapse} onClick={() => setNavSlim(!slim)}>
+          <Toggle className="size-[17px]" />
+        </button>
       </div>
-
-      <div className={cn("mx-3 mb-3", slim && "mx-2")}>
-        <div className="hairline" />
+      <Navigation slim={slim} />
+      <div className="flex min-h-6 flex-1 flex-col justify-end overflow-hidden">
+        {!slim && <div aria-hidden className="max-h-80 flex-1 bg-[url(/beacon.webp)] bg-cover bg-[center_48%] [mask-image:linear-gradient(transparent,#000_35%,#000_70%,transparent)] opacity-80" />}
       </div>
-
-      <nav className={cn("flex flex-1 flex-col gap-1 px-3", slim && "items-center px-2")} aria-label="Primary">
-        {!slim && <p className="mono-label text-muted-foreground/70 mb-1.5 px-2.5">{t("nav.workspace")}</p>}
-        {NAV_ITEMS.map(({ to, labelKey, icon: Icon }) => {
-          const label = t(labelKey);
-          const link = (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                cn(
-                  "group text-muted-foreground relative flex h-11 w-full items-center gap-2.5 rounded-xl border border-transparent px-2 text-[13px] font-medium transition-[color,background-color,border-color,box-shadow] duration-200",
-                  slim && "w-11 justify-center px-0",
-                  isActive
-                    ? "border-border/65 bg-card/75 text-foreground shadow-[inset_0_1px_0_0_oklch(1_0_0/0.055),0_8px_24px_-18px_oklch(0_0_0/0.8)]"
-                    : "hover:bg-accent/45 hover:text-foreground",
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <span
-                    className={cn(
-                      "bg-primary absolute top-1/2 h-5 w-[2px] -translate-y-1/2 rounded-full opacity-0 shadow-[0_0_12px_var(--primary)] transition-opacity duration-200",
-                      navSide === "right" ? "-right-px" : "-left-px",
-                      isActive && "opacity-100",
-                    )}
-                    aria-hidden
-                  />
-                  <span
-                    className={cn(
-                      "flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors duration-200",
-                      isActive
-                        ? "border-primary/20 bg-primary/[0.12] text-primary"
-                        : "group-hover:bg-accent/60 group-hover:text-foreground border-transparent",
-                    )}
-                  >
-                    <Icon className="size-[17px]" strokeWidth={isActive ? 2 : 1.7} />
-                  </span>
-                  {!slim && <span className="truncate">{label}</span>}
-                  {!slim && (
-                    <ChevronRight
-                      className={cn(
-                        "ml-auto size-3.5 -translate-x-1 opacity-0 transition-[opacity,transform] duration-200",
-                        isActive && "translate-x-0 opacity-45",
-                      )}
-                      strokeWidth={1.75}
-                    />
-                  )}
-                </>
-              )}
-            </NavLink>
-          );
-          return slim ? (
-            <Tooltip key={to}>
-              <TooltipTrigger asChild>{link}</TooltipTrigger>
-              <TooltipContent side={iconSide}>{label}</TooltipContent>
-            </Tooltip>
-          ) : (
-            link
-          );
-        })}
-      </nav>
-
-      <div className={cn("relative flex flex-col gap-2 p-3", slim && "items-center px-2")}>
-        {!slim && (
-          <div className="border-border/60 bg-background/25 rounded-2xl border p-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="mono-label text-success flex items-center gap-1.5">
-                <span className="status-dot" />
-                {t("node.online")}
-              </span>
-              <span className="mono-label text-muted-foreground/70">{modeLabel}</span>
-            </div>
-            <div className="mt-2.5 flex items-center gap-2.5">
-              <span className="from-primary/25 to-primary/5 text-primary border-primary/20 flex size-8 shrink-0 items-center justify-center rounded-full border bg-gradient-to-br text-xs font-semibold">
-                {(user?.username ?? "?").slice(0, 1).toUpperCase()}
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-[13px] font-medium">{user?.username ?? "—"}</span>
-                <span className="text-muted-foreground block truncate text-[11px]">
-                  {user?.oauth_provider ? `@${user.oauth_provider}` : t("settings.account")}
-                </span>
-              </span>
-            </div>
-          </div>
-        )}
-
-        <div className={cn("flex items-center gap-0.5 border-t border-border/50 pt-2", slim ? "flex-col" : "justify-between")}>
-          <div className="flex items-center gap-0.5">
-            <SidebarIconButton label={t("misc.githubRepo")} href={GITHUB_URL}>
-              <GithubIcon className="size-4" />
-            </SidebarIconButton>
-            <SidebarIconButton
-              label={t("login.toggleTheme")}
-              onClick={() => setTheme(resolved === "dark" ? "light" : "dark")}
-            >
-              {resolved === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            </SidebarIconButton>
-          </div>
-          <div className="flex items-center gap-0.5">
-            <SidebarIconButton
-              label={slim ? t("nav.expandNav") : t("nav.collapseNav")}
-              onClick={() => setNavSlim(!slim)}
-            >
-              {slim ? (
-                navSide === "right" ? <PanelLeftClose className="size-4" /> : <PanelRightClose className="size-4" />
-              ) : navSide === "right" ? (
-                <PanelRightClose className="size-4" />
-              ) : (
-                <PanelLeftClose className="size-4" />
-              )}
-            </SidebarIconButton>
-            <SidebarIconButton label={t("nav.logout")} onClick={logout}>
-              <LogOut className="size-4" />
-            </SidebarIconButton>
-          </div>
+      <div className="mt-2 shrink-0 px-3 pb-4">
+        <Link to="/settings" className={cn("flex items-center gap-2.5 rounded-lg p-2 hover:bg-white/5", slim && "justify-center")} title={user?.username ?? undefined}>
+          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-[#ffdfc9] text-sm font-semibold text-[#963911]">
+            {(user?.username || "?").slice(0, 1).toUpperCase()}
+          </span>
+          {!slim && <span className="min-w-0">
+            <span className="block truncate text-sm font-medium">{user?.username}</span>
+            <span className="block truncate text-xs text-slate-400">{t(envs?.run_mode === "public" ? "login.publicHub" : "login.privateHub")}</span>
+          </span>}
+        </Link>
+        <div className={cn("mt-2 flex items-center justify-between border-t border-white/10 px-1 pt-2", slim && "flex-col")}>
+          <Tools />
         </div>
       </div>
     </aside>
   );
 }
 
-function TopBar() {
-  const { t, lang } = useLanguage();
-  const { resolved, setTheme } = useTheme();
-  const { user, signOut } = useAuth();
-  const { envs } = useEnvs();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const now = useNow(30_000);
-
-  const sectionKey = SECTION_KEYS[location.pathname.split("/")[1] ?? ""] ?? "nav.devices";
-  const sectionLabel = t(sectionKey);
-  const modeLabel = envs?.run_mode === "public" ? t("login.modePublic") : t("login.modePrivate");
-
-  const dateLabel = new Intl.DateTimeFormat(lang, {
-    weekday: "short",
-    day: "2-digit",
-    month: "short",
-  })
-    .format(now)
-    .replace(/,/g, "")
-    .toUpperCase();
-  const timeLabel = new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", hour12: false }).format(now);
-
-  return (
-    <header className="border-border/45 bg-background/55 sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b px-4 backdrop-blur-xl sm:px-6 lg:px-8">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <span className="border-primary/20 bg-primary/[0.08] flex size-8 shrink-0 items-center justify-center rounded-lg border md:hidden">
-          <LogoMark className="size-5" />
-        </span>
-        <span className="text-muted-foreground hidden font-mono text-[11px] tracking-[0.14em] uppercase md:inline">
-          dSentry
-        </span>
-        <ChevronRight className="text-muted-foreground/50 hidden size-3.5 md:block" />
-        <span className="truncate text-[13px] font-medium tracking-tight">{sectionLabel}</span>
-        <span className="border-border/60 bg-card/40 text-muted-foreground ml-1.5 hidden items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[9px] tracking-[0.14em] uppercase sm:inline-flex">
-          <span className="status-dot text-success" />
-          {modeLabel}
-        </span>
-      </div>
-
-      <div className="flex items-center gap-1">
-        <span className="text-muted-foreground/80 mr-1 hidden font-mono text-[10px] tracking-[0.12em] lg:inline">
-          {dateLabel} <span className="text-border mx-1">/</span> {timeLabel}
-        </span>
-        <button
-          type="button"
-          onClick={() => setTheme(resolved === "dark" ? "light" : "dark")}
-          aria-label={t("login.toggleTheme")}
-          className="text-muted-foreground hover:bg-accent/60 hover:text-foreground flex size-9 cursor-pointer items-center justify-center rounded-lg transition-colors"
-        >
-          {resolved === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-        </button>
-        <a
-          href={GITHUB_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t("misc.githubRepo")}
-          className="text-muted-foreground hover:bg-accent/60 hover:text-foreground hidden size-9 items-center justify-center rounded-lg transition-colors sm:flex"
-        >
-          <GithubIcon className="size-4" />
-        </a>
-        <button
-          type="button"
-          onClick={() => {
-            signOut();
-            navigate("/login", { replace: true });
-          }}
-          aria-label={t("nav.logout")}
-          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive flex size-9 cursor-pointer items-center justify-center rounded-lg transition-colors md:hidden"
-        >
-          <LogOut className="size-4" />
-        </button>
-        <NavLink
-          to="/settings"
-          className="border-border/60 bg-card/40 hover:border-primary/25 hover:bg-card/70 ml-1 flex items-center gap-2 rounded-full border py-1 pr-3 pl-1 transition-colors"
-        >
-          <span className="from-primary/25 to-primary/5 text-primary border-primary/20 flex size-7 items-center justify-center rounded-full border bg-gradient-to-br text-[11px] font-semibold">
-            {(user?.username ?? "?").slice(0, 1).toUpperCase()}
-          </span>
-          <span className="hidden max-w-28 truncate text-xs font-medium sm:block">{user?.username ?? "—"}</span>
-        </NavLink>
-      </div>
-    </header>
-  );
-}
-
-function MobileNav() {
-  const { t } = useLanguage();
-
-  return (
-    <nav className="panel-strong fixed inset-x-3 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-40 flex items-stretch gap-0.5 overflow-hidden rounded-2xl p-1.5 md:hidden">
-      {NAV_ITEMS.map(({ to, labelKey, icon: Icon }) => (
-        <NavLink
-          key={to}
-          to={to}
-          className={({ isActive }) =>
-            cn(
-              "text-muted-foreground relative flex flex-1 flex-col items-center gap-1 rounded-xl py-2 font-mono text-[9px] tracking-[0.08em] uppercase transition-colors",
-              isActive ? "text-primary bg-primary/[0.09]" : "hover:text-foreground",
-            )
-          }
-        >
-          <Icon className="size-[19px]" strokeWidth={1.8} />
-          <span className="max-w-full truncate px-0.5">{t(labelKey)}</span>
-        </NavLink>
-      ))}
-    </nav>
-  );
-}
-
 export function AppLayout() {
   const { navSide } = usePrefs();
+  const { pathname } = useLocation();
+  const { t } = useLanguage();
+  const main = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    main.current?.scrollTo(0, 0);
+  }, [pathname]);
+
+  useEffect(() => {
+    const current = links.find(([to]) => pathname === to || pathname.startsWith(to + "/"));
+    document.title = current ? t(current[1]) + " · dSentry" : "dSentry";
+    return () => { document.title = "dSentry"; };
+  }, [pathname, t]);
 
   return (
-    <div className="bg-background relative flex h-dvh overflow-hidden">
-      <div className="app-aurora pointer-events-none fixed inset-0" aria-hidden />
-      <div className="bg-grid-faint pointer-events-none fixed inset-0" aria-hidden />
-
-      {navSide === "left" && <NavColumn />}
-      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-        <TopBar />
-        <main className="scrollbar-thin relative min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[1480px] px-4 pt-2 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-6 md:pb-12 lg:px-8">
-            <Outlet />
-          </div>
-        </main>
-      </div>
-      {navSide === "right" && <NavColumn />}
-      <MobileNav />
+    <div className={cn("flex h-dvh overflow-hidden", navSide === "right" && "flex-row-reverse")}>
+      <Sidebar />
+      <main ref={main} className="scrollbar-thin min-w-0 flex-1 overflow-y-auto">
+        <header className="flex h-15 items-center justify-between bg-[#0e1e36] px-4 md:hidden">
+          <Brand /><div className="flex"><Tools /></div>
+        </header>
+        <div className="mx-auto w-full max-w-[1536px] px-4 pt-6 pb-[calc(6rem+env(safe-area-inset-bottom))] sm:px-6 md:pb-12 lg:px-8 lg:pt-8 xl:px-10 xl:pt-9">
+          <Outlet />
+        </div>
+      </main>
+      <Navigation mobile />
     </div>
   );
 }

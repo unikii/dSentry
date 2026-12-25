@@ -28,7 +28,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -54,11 +53,11 @@ const THEMES: { value: Theme; labelKey: MessageKey; icon: typeof Sun }[] = [
 function SectionHeading({ icon: Icon, title, description }: { icon: typeof Palette; title: string; description: string }) {
   return (
     <div className="flex items-start gap-3">
-      <span className="border-primary/20 bg-primary/[0.08] text-primary flex size-9 shrink-0 items-center justify-center rounded-xl border">
+      <span className="bg-info/10 text-info flex size-9 shrink-0 items-center justify-center rounded-xl border">
         <Icon className="size-[18px]" strokeWidth={1.7} />
       </span>
       <div className="min-w-0">
-        <h2 className="font-display text-[15px] font-semibold tracking-[-0.015em]">{title}</h2>
+        <h2 className="font-display text-base font-semibold tracking-[-0.015em]">{title}</h2>
         <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">{description}</p>
       </div>
     </div>
@@ -69,8 +68,8 @@ function SettingRow({ title, description, children }: { title: string; descripti
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-4">
       <div>
-        <p className="text-[13px] font-medium">{title}</p>
-        <p className="text-muted-foreground mt-0.5 text-[11px]">{description}</p>
+        <p className="text-sm font-medium">{title}</p>
+        <p className="text-muted-foreground mt-0.5 text-xs">{description}</p>
       </div>
       {children}
     </div>
@@ -93,17 +92,17 @@ function ThemePreview({ mode }: { mode: Theme }) {
       <div className="flex h-full gap-1.5">
         <div
           className={cn(
-            "w-5 rounded-[4px] border",
-            isDark ? "border-white/10 bg-white/[0.06]" : "border-slate-200 bg-white",
+            "w-1/5 rounded-[4px] border",
+            isDark ? "border-white/10 bg-white/[0.06]" : "border-slate-200 bg-[#0e1e36]",
           )}
         />
         <div className="flex flex-1 flex-col gap-1 py-0.5">
-          <div className={cn("h-1 w-8 rounded-full", isDark ? "bg-cyan-300/60" : "bg-teal-600/60")} />
+          <div className={cn("h-1 w-8 rounded-full", isDark ? "bg-orange-400" : "bg-orange-500")} />
           <div className={cn("h-1 w-11 rounded-full", isDark ? "bg-white/15" : "bg-slate-300")} />
           <div className={cn("h-1 w-6 rounded-full", isDark ? "bg-white/10" : "bg-slate-200")} />
           <div className="mt-auto flex gap-1">
             <div className={cn("h-2.5 flex-1 rounded-[3px] border", isDark ? "border-white/10 bg-white/[0.05]" : "border-slate-200 bg-white")} />
-            <div className={cn("h-2.5 flex-1 rounded-[3px] border", isDark ? "border-cyan-300/20 bg-cyan-300/10" : "border-teal-600/20 bg-teal-600/10")} />
+            <div className={cn("h-2.5 flex-1 rounded-[3px] border", isDark ? "border-blue-300/20 bg-blue-300/10" : "border-blue-600/20 bg-blue-600/10")} />
           </div>
         </div>
       </div>
@@ -202,7 +201,7 @@ export function SettingsPage() {
     <>
       <PageHeader title={t("settings.title")} description={t("settings.desc")} />
 
-      <div className="grid max-w-6xl gap-5 lg:grid-cols-[minmax(0,1fr)_330px]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_300px] xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="flex flex-col gap-5">
           {/* ------------------------------ Appearance ------------------------------ */}
           <section className="panel p-5 sm:p-6">
@@ -210,8 +209,8 @@ export function SettingsPage() {
 
             <div className="mt-5 flex flex-col gap-4">
               <div>
-                <p className="text-[13px] font-medium">{t("settings.theme")}</p>
-                <p className="text-muted-foreground mt-0.5 text-[11px]">{t("settings.themeDesc")}</p>
+                <p className="text-sm font-medium">{t("settings.theme")}</p>
+                <p className="text-muted-foreground mt-0.5 text-xs">{t("settings.themeDesc")}</p>
                 <div className="mt-3 grid grid-cols-3 gap-2.5">
                   {THEMES.map(({ value, labelKey, icon: Icon }) => (
                     <button
@@ -228,11 +227,11 @@ export function SettingsPage() {
                     >
                       <ThemePreview mode={value} />
                       <span className="flex items-center gap-1.5 px-0.5 pb-0.5">
-                        <Icon className="text-muted-foreground size-3.5" />
-                        <span className="text-[11px] font-medium">{t(labelKey)}</span>
+                        <Icon className="text-muted-foreground hidden size-3.5 sm:block" />
+                        <span className="text-xs font-medium">{t(labelKey)}</span>
                       </span>
                       {theme === value && (
-                        <span className="bg-primary text-primary-foreground absolute top-3 right-3 flex size-4 items-center justify-center rounded-full shadow-sm">
+                        <span className="bg-[var(--action)] text-white absolute top-3 right-3 flex size-4 items-center justify-center rounded-full shadow-sm">
                           <Check className="size-2.5" strokeWidth={3} />
                         </span>
                       )}
@@ -243,7 +242,7 @@ export function SettingsPage() {
 
               <SettingRow title={t("settings.language")} description={t("settings.languageDesc")}>
                 <Select value={lang} onValueChange={(v) => setLang(v as typeof lang)}>
-                  <SelectTrigger className="w-40">
+                  <SelectTrigger aria-label={t("settings.language")} className="w-40">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -287,11 +286,11 @@ export function SettingsPage() {
 
           {/* ------------------------------ Account ------------------------------ */}
           <section className="panel p-5 sm:p-6">
-            <SectionHeading icon={UserRound} title={t("settings.user")} description={t("settings.account")} />
+            <SectionHeading icon={UserRound} title={t("settings.account")} description={user?.username ?? t("settings.user")} />
 
             <div className="mt-5 flex flex-col gap-5">
               <form onSubmit={saveUsername} className="flex flex-wrap items-end gap-2">
-                <div className="grid min-w-52 flex-1 gap-1.5">
+                <div className="grid min-w-[min(13rem,100%)] flex-1 gap-1.5">
                   <Label htmlFor="username">{t("settings.username")}</Label>
                   <Input id="username" value={username} onChange={(e) => setUsername(e.target.value)} />
                 </div>
@@ -308,8 +307,8 @@ export function SettingsPage() {
                       <KeyRound className="size-4" />
                     </span>
                     <div>
-                      <p className="text-[13px] font-medium">{user?.has_password ? t("settings.updatePassword") : t("settings.setPassword")}</p>
-                      <p className="text-muted-foreground mt-0.5 text-[11px] leading-relaxed">
+                      <p className="text-sm font-medium">{user?.has_password ? t("settings.updatePassword") : t("settings.setPassword")}</p>
+                      <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
                         {user?.has_password ? t("settings.updatePasswordDesc") : t("settings.setPasswordDesc")}
                       </p>
                     </div>
@@ -344,7 +343,7 @@ export function SettingsPage() {
           </section>
 
           {/* ------------------------------ Danger zone ------------------------------ */}
-          <section className="panel relative overflow-hidden border-destructive/30 p-5 sm:p-6">
+          {isPublic && <section className="panel overflow-hidden border-destructive/30 p-5 sm:p-6">
             <div className="bg-destructive/[0.045] pointer-events-none absolute -top-24 -right-24 size-56 rounded-full blur-3xl" aria-hidden />
             <div className="relative flex flex-col gap-5">
               <div className="flex items-start gap-3">
@@ -352,15 +351,15 @@ export function SettingsPage() {
                   <AlertTriangle className="size-[18px]" strokeWidth={1.7} />
                 </span>
                 <div>
-                  <h2 className="font-display text-destructive text-[15px] font-semibold tracking-[-0.015em]">{t("settings.danger")}</h2>
+                  <h2 className="font-display text-destructive text-base font-semibold tracking-[-0.015em]">{t("settings.danger")}</h2>
                   <p className="text-muted-foreground mt-0.5 text-xs">{t("settings.dangerDesc")}</p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-destructive/15 pt-4">
                 <div>
-                  <p className="text-[13px] font-medium">{t("settings.deleteAccount")}</p>
-                  <p className="text-muted-foreground mt-0.5 text-[11px]">
-                    {isPublic ? t("settings.deleteAccountPublic") : t("settings.deleteAccountPrivate")}
+                  <p className="text-sm font-medium">{t("settings.deleteAccount")}</p>
+                  <p className="text-muted-foreground mt-0.5 text-xs">
+                    {t("settings.deleteAccountPublic")}
                   </p>
                 </div>
                 <Button variant="destructive" disabled={!isPublic} onClick={() => { setConfirmText(""); setConfirmOpen(true); }}>
@@ -368,28 +367,20 @@ export function SettingsPage() {
                 </Button>
               </div>
             </div>
-          </section>
+          </section>}
         </div>
 
         <aside className="flex flex-col gap-5">
           <div className="panel overflow-hidden">
-            <div className="from-primary/25 via-primary/[0.08] relative h-24 overflow-hidden bg-gradient-to-br to-transparent">
-              <div className="bg-grid-dense absolute inset-0 opacity-50 [mask-image:linear-gradient(to_bottom,black,transparent)]" aria-hidden />
-              <div className="absolute top-3.5 right-3.5">
-                <Badge variant="outline" className="border-success/25 bg-success/10 text-success gap-1.5 backdrop-blur-sm">
-                  <span className="status-dot" /> {t("node.online")}
-                </Badge>
-              </div>
-            </div>
-            <div className="px-5 pb-5">
-              <div className="border-card bg-card -mt-8 flex size-16 items-center justify-center rounded-2xl border-2 bg-gradient-to-br from-primary/30 to-primary/5 font-display text-2xl font-semibold text-primary shadow-[0_16px_40px_-20px_var(--primary)]">
+            <div className="p-5">
+              <div className="grid size-14 place-items-center rounded-full bg-[#ffdfc9] text-xl font-semibold text-[#963911]">
                 {initial}
               </div>
               <p className="font-display mt-3 truncate text-lg font-semibold tracking-[-0.02em]">
                 {user?.username ?? "—"}
               </p>
-              <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="font-mono tracking-[0.08em] uppercase">{modeLabel}</span>
+              <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-muted-foreground">{modeLabel}</span>
                 {user?.oauth_provider && (
                   <>
                     <span className="bg-border size-0.5 rounded-full" />
@@ -401,7 +392,7 @@ export function SettingsPage() {
               <div className="mt-4 flex flex-col gap-2.5 border-t border-border/50 pt-4 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">{t("detail.registered")}</span>
-                  <span className="font-mono text-[11px]">{formatDate(user?.reg_at)}</span>
+                  <span className="text-[13px] font-medium">{formatDate(user?.reg_at)}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">{t("settings.user")}</span>
@@ -409,7 +400,7 @@ export function SettingsPage() {
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-muted-foreground">ID</span>
-                  <span className="font-mono text-[11px]">#{user?.id ?? "—"}</span>
+                  <span className="text-[13px] font-medium">#{user?.id ?? "—"}</span>
                 </div>
               </div>
 
@@ -425,22 +416,22 @@ export function SettingsPage() {
           <div className="panel p-5">
             <div className="flex items-center gap-2">
               <ShieldCheck className="text-primary size-4" />
-              <p className="mono-label text-muted-foreground">{t("login.server")}</p>
+              <p className="text-sm font-semibold">{t("login.server")}</p>
             </div>
             <div className="mt-4 flex flex-col gap-3 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.mode")}</span>
-                <span className="font-mono text-[11px]">{modeLabel}</span>
+                <span className="text-[13px] font-medium">{modeLabel}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.pushInterval")}</span>
-                <span className="font-mono text-[11px]">
+                <span className="text-[13px] font-medium">
                   {envs ? t("login.minutes", { n: envs.global_push_interval }) : "—"}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.dataKept")}</span>
-                <span className="font-mono text-[11px]">
+                <span className="text-[13px] font-medium">
                   {envs
                     ? envs.metrics_data_lifespan.toLowerCase() === "forever"
                       ? t("login.forever")
@@ -450,15 +441,15 @@ export function SettingsPage() {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.nodesPerUser")}</span>
-                <span className="font-mono text-[11px]">{envs?.global_node_per_user ?? "—"}</span>
+                <span className="text-[13px] font-medium">{envs?.global_node_per_user ?? "—"}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.devicesPerNode")}</span>
-                <span className="font-mono text-[11px]">{envs?.global_device_per_node ?? "—"}</span>
+                <span className="text-[13px] font-medium">{envs?.global_device_per_node ?? "—"}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.emailNotify")}</span>
-                <span className={cn("font-mono text-[11px]", envs?.smtp_enabled ? "text-success" : "text-muted-foreground")}>
+                <span className={cn("font-mono text-xs", envs?.smtp_enabled ? "text-success" : "text-muted-foreground")}>
                   {envs ? (envs.smtp_enabled ? t("login.available") : t("login.off")) : "—"}
                 </span>
               </div>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ButtonSize, ButtonVariant } from "@/components/ui/button-variants";
+import { toastError } from "@/lib/toast";
 import { useLanguage } from "@/context/lang-context";
 import { cn } from "@/lib/utils";
 
@@ -31,10 +32,21 @@ export function CopyButton({ text, label, copiedLabel, variant = "outline", size
       // clipboard API may be unavailable (non-secure context) — fallback
       const ta = document.createElement("textarea");
       ta.value = text;
-      document.body.appendChild(ta);
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      (document.querySelector('[role="dialog"]') ?? document.body).appendChild(ta);
       ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
+      let success = false;
+      try {
+        success = document.execCommand("copy");
+      } catch {
+        // The browser may also block the legacy clipboard API.
+      }
+      ta.remove();
+      if (!success) {
+        toastError(null, t("common.copyFailed"));
+        return;
+      }
     }
     setCopied(true);
     if (timer.current) clearTimeout(timer.current);
@@ -42,10 +54,9 @@ export function CopyButton({ text, label, copiedLabel, variant = "outline", size
   };
 
   return (
-    <Button type="button" variant={variant} size={size} onClick={copy} className={cn(copied && "text-success", className)}>
+    <Button type="button" aria-label={copied ? doneLabel : label ?? t("common.copy")} variant={variant} size={size} onClick={copy} className={cn(copied && variant !== "default" && "text-success", className)}>
       {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
       {label ? (copied ? doneLabel : label) : null}
-      {!label && copied ? <span className="text-xs">{doneLabel}</span> : null}
     </Button>
   );
 }
