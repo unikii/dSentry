@@ -3,7 +3,7 @@ export type Entry = string | { one: string; other: string };
 
 export type Vars = Record<string, string | number | null | undefined>;
 
-import { dictionaries, en } from "./dictionaries";
+import { dictionaries, en, type Messages } from "./dictionaries";
 import { getCurrentLocale } from "./locale-state";
 
 /**
@@ -11,7 +11,7 @@ import { getCurrentLocale } from "./locale-state";
  * key against the *current* module locale with English fallback, so async
  * code never needs the `t` hook in its dependency list.
  */
-export function tStatic(key: string, vars?: Vars): string {
+export function tStatic(key: keyof Messages, vars?: Vars): string {
   const messages = dictionaries[getCurrentLocale()];
   return translate(messages, key, vars) ?? translate(en, key, vars) ?? key;
 }

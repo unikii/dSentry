@@ -1,3 +1,5 @@
+//go:build linux
+
 package scanner
 
 import (
@@ -5,6 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+func DevicePrefix() string {
+	return "/dev/"
+}
 
 func (s *Scanner) wwnFallback(deviceName string) string {
 	wwidPath := filepath.Join("/sys/class/block", deviceName, "device", "wwid")

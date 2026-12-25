@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
@@ -34,13 +34,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { useAuth } from "@/context/use-auth";
-import { useEnvs } from "@/context/use-envs";
-import { useLanguage } from "@/context/use-lang";
-import { usePrefs } from "@/context/use-prefs";
-import { useTheme } from "@/context/use-theme";
-import type { Theme } from "@/context/theme-context";
-import type { MessageKey } from "@/context/lang-context";
+import { useAuth } from "@/context/auth-context";
+import { useEnvs } from "@/context/envs-context";
+import { useLanguage, type MessageKey } from "@/context/lang-context";
+import { usePrefs } from "@/context/prefs-context";
+import { useTheme, type Theme } from "@/context/theme-context";
 import { LOCALES } from "@/i18n";
 import { unwrap } from "@/lib/api";
 import { formatDate } from "@/lib/format";
@@ -117,12 +115,16 @@ export function SettingsPage() {
   const { t, lang, setLang } = useLanguage();
   const { theme, setTheme } = useTheme();
   const { navSide, setNavSide, navSlim, setNavSlim } = usePrefs();
-  const { user, refreshUser, signOut } = useAuth();
+  const { user, setUser, signOut } = useAuth();
   const { envs } = useEnvs();
   const navigate = useNavigate();
 
   const [username, setUsername] = useState(user?.username ?? "");
   const [savingUsername, setSavingUsername] = useState(false);
+
+  useEffect(() => {
+    if (user?.username !== undefined) setUsername(user.username ?? "");
+  }, [user?.username]);
 
   const [pwCurrent, setPwCurrent] = useState("");
   const [pw1, setPw1] = useState("");
@@ -140,8 +142,8 @@ export function SettingsPage() {
     if (!user || !username.trim() || username.trim() === user.username) return;
     setSavingUsername(true);
     try {
-      await unwrap(updateUser({ path: { user_id: user.id }, body: { username: username.trim() } }));
-      await refreshUser();
+      const updated = await unwrap(updateUser({ path: { user_id: user.id }, body: { username: username.trim() } }));
+      setUser(updated);
       toastOk(t("settings.savedUsername"));
     } catch (err) {
       toastError(err, t("settings.failedUsername"));
@@ -152,18 +154,18 @@ export function SettingsPage() {
 
   const savePassword = async (e: FormEvent) => {
     e.preventDefault();
-    if (!user || pw1.length < 6 || pw1 !== pw2) return;
+    if (!user || pw1.length < 6 || pw1 !== pw2 || (user.has_password && !pwCurrent)) return;
     const hadPassword = user.has_password;
     setSavingPw(true);
     try {
-      await unwrap(updateUser({
+      const updated = await unwrap(updateUser({
         path: { user_id: user.id },
         body: {
           password: pw1,
           current_password: user.has_password ? pwCurrent : undefined,
         },
       }));
-      await refreshUser();
+      setUser(updated);
       setPwCurrent("");
       setPw1("");
       setPw2("");
@@ -180,7 +182,7 @@ export function SettingsPage() {
     setDeleting(true);
     try {
       await unwrap(deleteUser({ path: { user_id: user.id }, body: { username: confirmText } }));
-      signOut();
+      signOut({ revokeServer: false });
       navigate("/login", { replace: true });
     } catch (err) {
       toastError(err, t("settings.failedDelete"));
@@ -215,6 +217,7 @@ export function SettingsPage() {
                     <button
                       key={value}
                       type="button"
+                      aria-pressed={theme === value}
                       onClick={() => setTheme(value)}
                       className={cn(
                         "group relative cursor-pointer rounded-xl border p-2 text-left transition-[border-color,background-color,box-shadow] duration-200",
@@ -261,6 +264,7 @@ export function SettingsPage() {
                       <button
                         key={side}
                         type="button"
+                        aria-pressed={navSide === side}
                         onClick={() => setNavSide(side)}
                         className={cn(
                           "text-muted-foreground flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-xs capitalize transition-colors",
@@ -430,11 +434,19 @@ export function SettingsPage() {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.pushInterval")}</span>
-                <span className="font-mono text-[11px]">{t("login.minutes", { n: envs?.global_push_interval ?? 0 })}</span>
+                <span className="font-mono text-[11px]">
+                  {envs ? t("login.minutes", { n: envs.global_push_interval }) : "—"}
+                </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.dataKept")}</span>
-                <span className="font-mono text-[11px]">{envs?.metrics_data_lifespan ?? "—"}</span>
+                <span className="font-mono text-[11px]">
+                  {envs
+                    ? envs.metrics_data_lifespan.toLowerCase() === "forever"
+                      ? t("login.forever")
+                      : envs.metrics_data_lifespan
+                    : "—"}
+                </span>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.nodesPerUser")}</span>
@@ -447,7 +459,7 @@ export function SettingsPage() {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("login.emailNotify")}</span>
                 <span className={cn("font-mono text-[11px]", envs?.smtp_enabled ? "text-success" : "text-muted-foreground")}>
-                  {envs?.smtp_enabled ? t("login.available") : t("login.off")}
+                  {envs ? (envs.smtp_enabled ? t("login.available") : t("login.off")) : "—"}
                 </span>
               </div>
             </div>

@@ -10,8 +10,11 @@ from app.services.alerts import (
     send_test_alert,
     update_alert,
 )
+from app.services.ratelimit import LoginRateLimiter
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
+
+_test_alert_limiter = LoginRateLimiter(max_failures=10, window_seconds=60.0)
 
 
 @router.get("", response_model=NamedResp("AlertList", list[AlertResponse]), operation_id="list_alerts")
@@ -70,6 +73,11 @@ async def test_alert_endpoint(
     user_id: int = Depends(get_current_user),
     db=Depends(get_db),
 ):
+    key = str(user_id)
+    if _test_alert_limiter.retry_after(key) > 0:
+        return APIResponse.fail("Too many test alerts, please wait a moment", status=1, notify=True)
+    _test_alert_limiter.record_failure(key)
+
     success = await send_test_alert(db, alert_id, user_id)
     if not success:
         return APIResponse.fail("Test alert failed — check target and configuration", status=1)

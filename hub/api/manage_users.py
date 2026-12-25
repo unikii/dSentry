@@ -45,6 +45,7 @@ def _connect() -> sqlite3.Connection:
         )
     con = sqlite3.connect(str(db_path), timeout=30.0)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
     try:
         con.execute("SELECT id FROM users LIMIT 1")
     except sqlite3.OperationalError:
@@ -105,6 +106,8 @@ def cmd_create(args: argparse.Namespace) -> int:
         username = normalize_username(args.username)
     except ValueError:
         sys.exit("invalid username")
+    if len(username) > 100:
+        sys.exit("username must be at most 100 characters")
     if args.no_password:
         password = None
     elif args.password is not None or sys.stdin.isatty():
@@ -112,8 +115,8 @@ def cmd_create(args: argparse.Namespace) -> int:
         password = _resolve_password(args.password)
     else:
         sys.exit("refusing passwordless create non-interactively (pass --no-password to confirm)")
-    if password is not None and len(password) < 6:
-        sys.exit("password must be at least 6 characters")
+    if password is not None and not (6 <= len(password) <= 256):
+        sys.exit("password must be between 6 and 256 characters")
 
     con = _connect()
     if _get_user(con, username) is not None:
@@ -153,14 +156,15 @@ def cmd_set_password(args: argparse.Namespace) -> int:
     if row["oauth_provider"] and not args.force:
         print(f"note: {username!r} is OAuth-linked ({row['oauth_provider']}); adding a local password too.", file=sys.stderr)
     password = _resolve_password(args.password)
-    if len(password) < 6:
+    if not (6 <= len(password) <= 256):
         con.close()
-        sys.exit("password must be at least 6 characters")
+        sys.exit("password must be between 6 and 256 characters")
+    pw_hash = hash_password(password)
     con.execute("BEGIN IMMEDIATE")
     try:
         con.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?",
-            (hash_password(password), row["id"]),
+            (pw_hash, row["id"]),
         )
         con.execute(
             "UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
@@ -264,8 +268,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.cmd == "list":
-        return cmd_list(args)
     return args.func(args)
 
 

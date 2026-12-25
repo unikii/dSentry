@@ -13,14 +13,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEnvs } from "@/context/use-envs";
+import { useEnvs } from "@/context/envs-context";
 import { useNow } from "@/lib/use-now";
 import { unwrap } from "@/lib/api";
 import { toastError } from "@/lib/toast";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { DEVICE_TYPE_META, PAGE_SIZE_OPTIONS, smartState } from "@/lib/constants";
-import { parseUTC } from "@/lib/format";
+import { isNodeOffline } from "@/lib/format";
 import { usePagedList } from "@/lib/use-paged-list";
 import { cn } from "@/lib/utils";
 
@@ -74,6 +74,7 @@ export function DevicesPage() {
 
   /* Keep list state in the URL so a detail page can return to this exact view. */
   useEffect(() => {
+    if (deviceId) return;
     const next = new URLSearchParams();
     if (page > 1) next.set("page", String(page));
     if (limit !== 20) next.set("limit", String(limit));
@@ -82,24 +83,31 @@ export function DevicesPage() {
     if (typeFilter !== "all") next.set("type", typeFilter);
     if (archivedFilter === "archived") next.set("archived", "1");
     if (sort !== "newest") next.set("sort", sort);
-    setSearchParams(next, { replace: true });
-  }, [page, limit, keyword, nodeFilter, typeFilter, archivedFilter, sort, setSearchParams]);
+    if (next.toString() !== searchParams.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [deviceId, page, limit, keyword, nodeFilter, typeFilter, archivedFilter, sort, searchParams, setSearchParams]);
 
   /* nodes for the filter + device->node map */
-  useEffect(() => {
-    unwrap(listNodes({ query: { plimit: 200, pnum: 1 } }))
-      .then((res) =>
-        setNodes(
-          res.items.map((n) => ({
-            id: n.id,
-            hostname: n.hostname || `Node #${n.id}`,
-            deviceIds: n.last_device_push ?? [],
-            lastMetricsPush: n.last_metrics_push,
-          })),
-        ),
-      )
-      .catch((e) => toastError(e, tStatic("devices.failedNodesFilter")));
+  const loadNodes = useCallback(async () => {
+    try {
+      const res = await unwrap(listNodes({ query: { plimit: 200, pnum: 1 } }));
+      setNodes(
+        res.items.map((n) => ({
+          id: n.id,
+          hostname: n.hostname || `Node #${n.id}`,
+          deviceIds: n.last_device_push ?? [],
+          lastMetricsPush: n.last_metrics_push,
+        })),
+      );
+    } catch (e) {
+      toastError(e, tStatic("devices.failedNodesFilter"));
+    }
   }, []);
+
+  useEffect(() => {
+    void loadNodes();
+  }, [loadNodes]);
 
   const deviceNodeInfo = useMemo(() => {
     const m = new Map<number, { hostname: string; id: number }>();
@@ -148,11 +156,7 @@ export function DevicesPage() {
     return { passed, warning, critical, unknown };
   }, [items]);
 
-  const intervalMs = ((envs?.global_push_interval ?? 5) + 5) * 60_000;
-  const nodesOnline = nodes.filter((n) => {
-    const last = parseUTC(n.lastMetricsPush);
-    return !!last && now - last.getTime() <= intervalMs;
-  }).length;
+  const nodesOnline = nodes.filter((n) => !isNodeOffline(n.lastMetricsPush, envs?.global_push_interval, now)).length;
 
   const passRate = items.length > 0 ? Math.round((health.passed / items.length) * 100) : 0;
   const attention = health.warning + health.critical;
@@ -165,7 +169,11 @@ export function DevicesPage() {
           title={t("devices.title")}
           description={loading ? t("common.loading") : t("devices.monitored", { count: total })}
         >
-          <RefreshButton onRefresh={() => reload(true)} disabled={loading} label={t("devices.refresh")} />
+          <RefreshButton
+            onRefresh={() => Promise.all([reload(true), loadNodes()])}
+            disabled={loading}
+            label={t("devices.refresh")}
+          />
         </PageHeader>
 
         {loading ? (

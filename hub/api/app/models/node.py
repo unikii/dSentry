@@ -9,7 +9,6 @@ class NodeResponse(BaseModel):
     user_id: int
     hostname: str | None
     host_os: str | None
-    push_key: str
     push_count: int
     tags: list[str] | None
     last_raw_push: str | None

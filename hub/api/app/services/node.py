@@ -1,12 +1,15 @@
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from aiosqlite import Connection
 
 from app.config import settings
-from app.utils import paginate_offset, parse_utc_datetime, sort_direction
+from app.constants import MAX_KEYWORD_TOKENS
+from app.database import write_tx
+from app.utils import escape_like, paginate_offset, parse_utc_datetime, sort_direction
 
 logger = logging.getLogger("dsentry.node")
 
@@ -63,9 +66,17 @@ async def list_nodes(
     params: list = [user_id]
 
     if keyword:
-        kw = f"%{keyword}%"
-        conditions.append("(hostname LIKE ? OR tags LIKE ?)")
-        params.extend([kw, kw])
+        tokens = [
+            t for t in re.split(r"[\s,，、]+", keyword.strip()) if t
+        ][:MAX_KEYWORD_TOKENS]
+        for tok in tokens:
+            kw = f"%{escape_like(tok)}%"
+            conditions.append(
+                "(hostname LIKE ? ESCAPE '\\' OR EXISTS ("
+                "SELECT 1 FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) "
+                "WHERE value LIKE ? ESCAPE '\\'))"
+            )
+            params.extend([kw, kw])
 
     where = " AND ".join(conditions)
 
@@ -95,15 +106,15 @@ async def register_node(
     hostname: str | None,
     host_os: str | None,
 ) -> dict | None:
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with write_tx(db):
         cursor = await db.execute(
-            "SELECT id, reg_at FROM node WHERE push_key = ?",
+            "SELECT n.id, n.reg_at, u.status AS user_status "
+            "FROM node n JOIN users u ON u.id = n.user_id "
+            "WHERE n.push_key = ?",
             (push_key,),
         )
         existing = await cursor.fetchone()
-        if existing is None:
-            await db.rollback()
+        if existing is None or existing["user_status"] != 0:
             return None
 
         now = datetime.now(timezone.utc).isoformat()
@@ -115,31 +126,28 @@ async def register_node(
                 (hostname, host_os, now, existing["id"]),
             )
         else:
-            # Idempotent re-registration: the node keeps its identity (and
-            # devices) when only its endpoint or state file changed. Refresh
-            # the reported host details but keep the original reg_at.
+            # Idempotent re-registration: refresh reported host details when
+            # supplied, without blanking existing fields or changing reg_at.
             cursor = await db.execute(
-                "UPDATE node SET hostname = ?, host_os = ? WHERE id = ? "
+                "UPDATE node SET hostname = COALESCE(?, hostname), host_os = COALESCE(?, host_os) "
+                "WHERE id = ? "
                 "RETURNING id, user_id, push_key, hostname, host_os, reg_at",
                 (hostname, host_os, existing["id"]),
             )
         row = await cursor.fetchone()
-        await db.commit()
         return dict(row) if row else None
-    except Exception:
-        await db.rollback()
-        raise
 
 
 async def update_node(
     db: Connection,
     node_id: int,
+    user_id: int,
     hostname: str | None = None,
     host_os: str | None = None,
     tags: list[str] | None = None,
 ) -> dict | None:
     fields = []
-    args = []
+    args: list = []
 
     if hostname is not None:
         fields.append("hostname = ?")
@@ -153,21 +161,25 @@ async def update_node(
         args.append(json.dumps(tags, ensure_ascii=False))
 
     if not fields:
-        cursor = await db.execute("SELECT * FROM node WHERE id = ?", (node_id,))
+        cursor = await db.execute(
+            "SELECT * FROM node WHERE id = ? AND user_id = ?",
+            (node_id, user_id),
+        )
         row = await cursor.fetchone()
         return dict(row) if row else None
 
-    args.append(node_id)
-    query = f"UPDATE node SET {', '.join(fields)} WHERE id = ? RETURNING *"
+    args.extend([node_id, user_id])
+    query = f"UPDATE node SET {', '.join(fields)} WHERE id = ? AND user_id = ? RETURNING *"
     cursor = await db.execute(query, args)
     row = await cursor.fetchone()
     await db.commit()
     return dict(row) if row else None
 
 
-async def delete_node(db: Connection, node_id: int) -> bool:
+async def delete_node(db: Connection, node_id: int, user_id: int) -> bool:
     cursor = await db.execute(
-        "DELETE FROM node WHERE id = ? RETURNING id", (node_id,)
+        "DELETE FROM node WHERE id = ? AND user_id = ? RETURNING id",
+        (node_id, user_id),
     )
     row = await cursor.fetchone()
     await db.commit()
@@ -175,36 +187,24 @@ async def delete_node(db: Connection, node_id: int) -> bool:
 
 
 async def delete_user_cascade(db: Connection, user_id: int) -> dict[str, int]:
-    cursor = await db.execute("SELECT COUNT(*) FROM node WHERE user_id = ?", (user_id,))
-    nodes_deleted = (await cursor.fetchone())[0]
-
-    cursor = await db.execute("SELECT COUNT(*) FROM device WHERE user_id = ?", (user_id,))
-    devices_deleted = (await cursor.fetchone())[0]
-
-    cursor = await db.execute("SELECT COUNT(*) FROM events WHERE user_id = ?", (user_id,))
-    events_deleted = (await cursor.fetchone())[0]
-
-    cursor = await db.execute("SELECT COUNT(*) FROM device_raw WHERE device_id IN (SELECT id FROM device WHERE user_id = ?)", (user_id,))
-    raws_deleted = (await cursor.fetchone())[0]
-
-    cursor = await db.execute("SELECT COUNT(*) FROM user_alert WHERE user_id = ?", (user_id,))
-    alerts_deleted = (await cursor.fetchone())[0]
-
-    await db.execute("DELETE FROM device_raw WHERE device_id IN (SELECT id FROM device WHERE user_id = ?)", (user_id,))
+    cur_raws = await db.execute(
+        "DELETE FROM device_raw WHERE device_id IN (SELECT id FROM device WHERE user_id = ?)",
+        (user_id,),
+    )
     await db.execute("DELETE FROM event_alert_queue WHERE user_id = ?", (user_id,))
     await db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
-    await db.execute("DELETE FROM events WHERE user_id = ?", (user_id,))
-    await db.execute("DELETE FROM device WHERE user_id = ?", (user_id,))
-    await db.execute("DELETE FROM node WHERE user_id = ?", (user_id,))
-    await db.execute("DELETE FROM user_alert WHERE user_id = ?", (user_id,))
+    cur_events = await db.execute("DELETE FROM events WHERE user_id = ?", (user_id,))
+    cur_devices = await db.execute("DELETE FROM device WHERE user_id = ?", (user_id,))
+    cur_nodes = await db.execute("DELETE FROM node WHERE user_id = ?", (user_id,))
+    cur_alerts = await db.execute("DELETE FROM user_alert WHERE user_id = ?", (user_id,))
     await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
 
     return {
-        "nodes_deleted": nodes_deleted,
-        "devices_deleted": devices_deleted,
-        "raws_deleted": raws_deleted,
-        "events_deleted": events_deleted,
-        "alerts_deleted": alerts_deleted,
+        "nodes_deleted": max(0, cur_nodes.rowcount),
+        "devices_deleted": max(0, cur_devices.rowcount),
+        "raws_deleted": max(0, cur_raws.rowcount),
+        "events_deleted": max(0, cur_events.rowcount),
+        "alerts_deleted": max(0, cur_alerts.rowcount),
     }
 
 
@@ -230,20 +230,14 @@ def compute_push_raw(
 
     if base == "day":
         return (last_raw_dt + timedelta(days=freq)) < now
-    elif base == "push":
+    if base == "push":
         return (last_raw_dt + timedelta(minutes=settings.global_push_interval * freq)) < now
 
     logger.warning("Unknown GLOBAL_RAW_PUSH_BASE value '%s', defaulting to never push raw", base)
     return False
 
 
-async def get_node_config(db: Connection, node_id: int) -> dict | None:
-    cursor = await db.execute("SELECT * FROM node WHERE id = ?", (node_id,))
-    row = await cursor.fetchone()
-    if row is None:
-        return None
-
-    node = dict(row)
+async def get_node_config(db: Connection, node: dict) -> dict:
     push_raw = compute_push_raw(node)
     _, device_limit = await get_effective_limits(db, node["user_id"])
 

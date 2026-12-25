@@ -7,11 +7,11 @@ import { GithubIcon } from "@/components/GithubIcon";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useAuth } from "@/context/use-auth";
-import { useEnvs } from "@/context/use-envs";
-import { useLanguage } from "@/context/use-lang";
-import { useTheme } from "@/context/use-theme";
-import { API_BASE, GITHUB_URL, unwrap } from "@/lib/api";
+import { useAuth } from "@/context/auth-context";
+import { useEnvs } from "@/context/envs-context";
+import { useLanguage } from "@/context/lang-context";
+import { useTheme } from "@/context/theme-context";
+import { API_BASE, GITHUB_URL, joinUrl, unwrap } from "@/lib/api";
 import { toastError } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -27,7 +27,7 @@ function GoogleIcon({ className }: { className?: string }) {
 }
 
 function oauthLoginUrl(provider: "github" | "google"): string {
-  const base = API_BASE.startsWith("http") ? API_BASE : `${globalThis.location.origin}${API_BASE}`;
+  const base = joinUrl(globalThis.location.origin, API_BASE);
   const redirectUri = `${globalThis.location.origin}/oauth/callback/${provider}`;
   return `${base}/oauth/providers/${provider}/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
 }
@@ -117,6 +117,9 @@ export function LoginPage() {
   }
 
   const isPrivate = envs?.run_mode !== "public";
+  const oauthProviders = envs?.oauth_providers ?? [];
+  const hasGithub = oauthProviders.includes("github");
+  const hasGoogle = oauthProviders.includes("google");
 
   return (
     <div className="bg-background relative min-h-dvh overflow-hidden">
@@ -227,14 +230,23 @@ export function LoginPage() {
 
                 {!isPrivate && (
                   <div className="grid gap-2.5">
-                    <Button variant="outline" className="h-11 w-full justify-start" onClick={() => (globalThis.location.href = oauthLoginUrl("github"))}>
-                      <GithubIcon className="size-4" />
-                      {t("login.continueGithub")}
-                    </Button>
-                    <Button variant="outline" className="h-11 w-full justify-start" onClick={() => (globalThis.location.href = oauthLoginUrl("google"))}>
-                      <GoogleIcon className="size-4" />
-                      {t("login.continueGoogle")}
-                    </Button>
+                    {hasGithub && (
+                      <Button variant="outline" className="h-11 w-full justify-start" onClick={() => (globalThis.location.href = oauthLoginUrl("github"))}>
+                        <GithubIcon className="size-4" />
+                        {t("login.continueGithub")}
+                      </Button>
+                    )}
+                    {hasGoogle && (
+                      <Button variant="outline" className="h-11 w-full justify-start" onClick={() => (globalThis.location.href = oauthLoginUrl("google"))}>
+                        <GoogleIcon className="size-4" />
+                        {t("login.continueGoogle")}
+                      </Button>
+                    )}
+                    {!hasGithub && !hasGoogle && (
+                      <p className="border-border/60 bg-secondary/35 text-muted-foreground rounded-xl border px-3.5 py-3 text-xs">
+                        {t("login.noOAuthProviders")}
+                      </p>
+                    )}
                   </div>
                 )}
 

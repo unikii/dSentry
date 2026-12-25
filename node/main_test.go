@@ -53,7 +53,7 @@ func TestExitCode(t *testing.T) {
 	}{
 		{name: "success", err: nil, want: 0},
 		{name: "cancelled", err: fmt.Errorf("stopped: %w", context.Canceled), want: 0},
-		{name: "deadline exceeded", err: context.DeadlineExceeded, want: 0},
+		{name: "deadline exceeded", err: context.DeadlineExceeded, want: 1},
 		{
 			name: "fatal identity error",
 			err:  fmt.Errorf("%w: node has been deleted", loop.ErrFatal),

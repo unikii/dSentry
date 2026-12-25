@@ -47,6 +47,7 @@ jobs:
           SUFFIX=""
           if [ "${{ matrix.goos }}" = "windows" ]; then SUFFIX=".exe"; fi
 
+          CGO_ENABLED=0 \
           GOARM=${{ matrix.goarm || '' }} \
           GOOS=${{ matrix.goos }} \
           GOARCH=${{ matrix.goarch }} \
@@ -67,7 +68,6 @@ jobs:
           name: dsnode-${{ matrix.goos }}-${{ matrix.goarch }}
           path: |
             node/dsnode-${{ matrix.goos }}-${{ matrix.goarch }}*
-            node/dsnode-${{ matrix.goos }}-${{ matrix.goarch }}*.sha256
 
   test:
     runs-on: ubuntu-latest
@@ -83,7 +83,7 @@ jobs:
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
-          go test ./...
+          go test -race ./...
 
   release:
     needs: [build, test]

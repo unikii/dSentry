@@ -138,14 +138,20 @@ async def create_session(
             return APIResponse.fail("Invalid credentials", status=1)
     else:
         if not body.password:
+            # Equalize timing and count against rate limiters so probing
+            # passworded usernames with empty passwords cannot enumerate or
+            # bypass rate limits.
+            await asyncio.to_thread(verify_dummy_password, "")
+            _record_login_failure(key, ip_key)
             return APIResponse.fail("Username and password required", status=1)
         valid = await asyncio.to_thread(verify_password, password_hash, body.password)
         if not valid:
             _record_login_failure(key, ip_key)
             return APIResponse.fail("Invalid credentials", status=1)
 
+    # Reset only the per-account bucket; keep the per-IP aggregate window intact
+    # so logging into one known account cannot clear a password-spraying IP's budget.
     _login_limiter.reset(key)
-    _login_ip_limiter.reset(ip_key)
     return await _login_response(db, user_dict["id"])
 
 

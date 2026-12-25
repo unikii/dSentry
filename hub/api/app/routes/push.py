@@ -11,10 +11,10 @@ from app.config import settings
 from app.constants import (
     MAX_DEVICES_PER_PUSH,
     MAX_EVENTS_PER_PUSH,
-    MAX_METAS_PER_PUSH,
-    MAX_METRICS_PER_PUSH,
     MAX_RAW_COMPRESSED_SIZE,
+    VALID_EVENT_TYPES,
 )
+from app.database import open_db, write_tx
 from app.dependencies import get_current_node, get_db
 from app.metrics import write_metrics
 from app.models.common import APIResponse, Resp
@@ -33,6 +33,7 @@ from app.services.alerts import (
 from app.services.device import (
     any_device_hash_known,
     device_owned,
+    insert_device_raw,
     push_metas,
     push_raws,
 )
@@ -45,21 +46,18 @@ logger = logging.getLogger("dsentry.routes.push")
 router = APIRouter(prefix="/nodes", tags=["nodes"])
 
 _EVENT_ITEMS = TypeAdapter(list[NodeEventItem])
-
-_EVENT_TYPES = {
-    "device_smart_fail",
-    "device_smart_success",
-    "device_threshold_warning",
-    "device_threshold_critical",
-    "device_missing",
-    "device_online",
-}
-
+_MAX_FORM_JSON_BYTES = 4 * 1024 * 1024
 
 
 async def _read_form_json(value: Any) -> Any | None:
     try:
-        raw = value if isinstance(value, str) else await value.read()
+        if isinstance(value, str):
+            raw = value
+        else:
+            raw_bytes = await value.read(_MAX_FORM_JSON_BYTES + 1)
+            if len(raw_bytes) > _MAX_FORM_JSON_BYTES:
+                return None
+            raw = raw_bytes
         return json.loads(raw)
     except (AttributeError, json.JSONDecodeError, TypeError, UnicodeDecodeError):
         return None
@@ -80,20 +78,21 @@ async def _read_raw_parts(form: Any, devices_meta: Any) -> dict[int, tuple[bytes
         if not isinstance(device_meta, dict):
             continue
         device_id = device_meta.get("device_id")
-        if not isinstance(device_id, int):
+        if not isinstance(device_id, int) or isinstance(device_id, bool):
             continue
 
         part = form.get(str(device_id))
         if part is None:
             continue
-        data = part.encode() if isinstance(part, str) else await part.read()
+        if isinstance(part, str):
+            data = part.encode()
+        else:
+            data = await part.read(MAX_RAW_COMPRESSED_SIZE + 1)
         if len(data) > MAX_RAW_COMPRESSED_SIZE:
             logger.warning("Skipping oversized raw part for device %s", device_id)
             continue
         raws[device_id] = (data, _collected_at(device_meta.get("collected_at")))
     return raws
-
-
 
 
 @router.post("/{node_id}/metrics", response_model=Resp, operation_id="push_metrics")
@@ -122,8 +121,6 @@ async def push_node_metrics(
     metrics_list = [m.model_dump() for m in body.metrics]
     if not metrics_list:
         return APIResponse.fail("No metrics provided", status=1)
-    if len(metrics_list) > MAX_METRICS_PER_PUSH:
-        return APIResponse.fail("Too many metrics in one push", status=201)
 
     user_id = node["user_id"]
     _, device_limit = await get_effective_limits(db, user_id)
@@ -132,9 +129,9 @@ async def push_node_metrics(
     # backlog for one disk commonly contains dozens of points and must not be
     # rejected for exceeding the per-node device count.
     unique_hashes = {
-        m.get("DeviceHash") or m.get("device_hash")
+        h
         for m in metrics_list
-        if (m.get("DeviceHash") or m.get("device_hash"))
+        if (h := m.get("DeviceHash") or m.get("device_hash"))
     }
     if device_limit_exceeded(device_limit, len(unique_hashes)):
         return APIResponse.fail(f"Exceeds device limit ({device_limit})", status=201)
@@ -145,11 +142,7 @@ async def push_node_metrics(
     pushed_device_ids = list(dict.fromkeys(pushed_device_ids))
 
     if not pushed_device_ids:
-        hashes = list(dict.fromkeys(
-            (m.get("DeviceHash") or m.get("device_hash") or "") for m in metrics_list
-        ))
-        hashes = [h for h in hashes if h]
-        if hashes and not await any_device_hash_known(db, user_id, hashes):
+        if unique_hashes and not await any_device_hash_known(db, user_id, list(unique_hashes)):
             # None of these hashes exist (even archived). Do not arm the
             # interval; this tells the node to re-register its devices instead
             # of pushing into the void forever after a hub restore.
@@ -157,10 +150,10 @@ async def push_node_metrics(
                 "No known devices; re-register required", status=2, notify=False
             )
 
+    now_iso = now.isoformat()
     # Serialize the interval check with BEGIN IMMEDIATE: checking it before
     # the transaction let two concurrent pushes both pass and both write.
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with write_tx(db):
         cursor = await db.execute(
             "SELECT push_count, last_metrics_push, last_device_push "
             "FROM node WHERE id = ?",
@@ -168,14 +161,12 @@ async def push_node_metrics(
         )
         row = await cursor.fetchone()
         if row is None:
-            await db.rollback()
             return APIResponse.fail("Node not found", status=101)
 
         db_last_push = parse_utc_datetime(row["last_metrics_push"])
         if db_last_push is not None and (
             db_last_push + timedelta(minutes=push_interval)
         ) > now:
-            await db.rollback()
             return APIResponse.fail("Push interval not elapsed", status=1, notify=False)
 
         previous = (
@@ -186,25 +177,22 @@ async def push_node_metrics(
         if pushed_device_ids:
             await db.execute(
                 "UPDATE node SET push_count = push_count + 1, last_metrics_push = ?, last_device_push = ? WHERE id = ?",
-                (now.isoformat(), json.dumps(pushed_device_ids), node_id),
+                (now_iso, json.dumps(pushed_device_ids), node_id),
             )
         else:
             await db.execute(
                 "UPDATE node SET push_count = push_count + 1, last_metrics_push = ? WHERE id = ?",
-                (now.isoformat(), node_id),
+                (now_iso, node_id),
             )
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
 
     if lines:
         # Do not keep the interval consumed when the points never reached
-        # VictoriaMetrics; restore the previous values so the node retries.
+        # VictoriaMetrics; restore only if no newer push superseded our stamp.
         if not await write_metrics("\n".join(lines)):
             await db.execute(
-                "UPDATE node SET push_count = ?, last_metrics_push = ?, last_device_push = ? WHERE id = ?",
-                (previous[0], previous[1], previous[2], node_id),
+                "UPDATE node SET push_count = ?, last_metrics_push = ?, last_device_push = ? "
+                "WHERE id = ? AND last_metrics_push = ?",
+                (previous[0], previous[1], previous[2], node_id, now_iso),
             )
             await db.commit()
             return APIResponse.fail(
@@ -226,70 +214,57 @@ async def push_node_raws(
         return APIResponse.fail("Multipart form-data required", status=1)
 
     form = await request.form()
+    try:
+        meta_raw = form.get("meta")
+        if meta_raw is None:
+            return APIResponse.fail("Missing meta field", status=1)
 
-    meta_raw = form.get("meta")
-    if meta_raw is None:
-        return APIResponse.fail("Missing meta field", status=1)
+        meta = await _read_form_json(meta_raw)
+        if not isinstance(meta, dict):
+            return APIResponse.fail("Invalid meta JSON", status=1)
 
-    meta = await _read_form_json(meta_raw)
-    if not isinstance(meta, dict):
-        return APIResponse.fail("Invalid meta JSON", status=1)
-
-    devices_meta = meta.get("devices", [])
-    if isinstance(devices_meta, list) and len(devices_meta) > MAX_DEVICES_PER_PUSH:
-        return APIResponse.fail("Too many devices in one push", status=201)
-    raws = await _read_raw_parts(form, devices_meta)
+        devices_meta = meta.get("devices", [])
+        if isinstance(devices_meta, list) and len(devices_meta) > MAX_DEVICES_PER_PUSH:
+            return APIResponse.fail("Too many devices in one push", status=201)
+        raws = await _read_raw_parts(form, devices_meta)
+    finally:
+        await form.close()
 
     if not raws:
         return APIResponse.fail("No raw data provided", status=1)
 
     now = datetime.now(timezone.utc)
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with write_tx(db):
         cursor = await db.execute(
-            "SELECT last_raw_push, last_device_push, user_id FROM node WHERE id = ?",
+            "SELECT last_raw_push, user_id FROM node WHERE id = ?",
             (node_id,),
         )
         row = await cursor.fetchone()
         if row is None:
-            await db.rollback()
             return APIResponse.fail("Node not found", status=101)
 
         fresh_node = dict(row)
-        push_raw = compute_push_raw(fresh_node, now)
-
-        if not push_raw:
-            await db.rollback()
+        if not compute_push_raw(fresh_node, now):
             return APIResponse.fail("Raw push not required at this time", status=1)
 
         _, device_limit = await get_effective_limits(db, fresh_node["user_id"])
         if device_limit_exceeded(device_limit, len(raws)):
-            await db.rollback()
             return APIResponse.fail(f"Exceeds device limit ({device_limit})", status=201)
 
         valid_raws: dict[int, bytes] = {}
         raw_times: dict[int, str] = {}
         for device_id, (raw_data, collected_at) in raws.items():
-            if len(raw_data) <= MAX_RAW_COMPRESSED_SIZE:
-                valid_raws[device_id] = raw_data
-                if collected_at:
-                    raw_times[device_id] = collected_at
+            valid_raws[device_id] = raw_data
+            if collected_at:
+                raw_times[device_id] = collected_at
 
-        if not valid_raws:
-            await db.rollback()
-            return APIResponse.fail("No valid raw data provided", status=1)
-
-        await push_raws(db, fresh_node["user_id"], valid_raws, raw_times)
-
-        await db.execute(
-            "UPDATE node SET last_raw_push = ? WHERE id = ?",
-            (now.isoformat(), node_id),
-        )
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
+        inserted = await push_raws(db, fresh_node["user_id"], valid_raws, raw_times)
+        if inserted > 0:
+            await db.execute(
+                "UPDATE node SET last_raw_push = ? WHERE id = ?",
+                (now.isoformat(), node_id),
+            )
 
     return APIResponse.ok()
 
@@ -307,39 +282,34 @@ async def push_node_events(
         return APIResponse.fail("Multipart form-data required", status=1)
 
     form = await request.form()
-
-    events_raw = form.get("events")
-    if events_raw is None:
-        return APIResponse.fail("Missing events field", status=1)
-
-    events = await _read_form_json(events_raw)
-    if not isinstance(events, list):
-        return APIResponse.fail("Invalid events JSON", status=1)
-    # Bound the work before running per-item validation over a huge array.
-    if len(events) > MAX_EVENTS_PER_PUSH:
-        return APIResponse.fail("Too many events in one push", status=201)
-
     try:
-        events = [e.model_dump() for e in _EVENT_ITEMS.validate_python(events)]
-    except ValidationError:
-        return APIResponse.fail("Invalid events JSON", status=1)
+        events_raw = form.get("events")
+        if events_raw is None:
+            return APIResponse.fail("Missing events field", status=1)
 
-    meta_raw = form.get("meta")
-    meta = await _read_form_json(meta_raw) if meta_raw else None
-    devices_meta = meta.get("devices", []) if isinstance(meta, dict) else []
-    if isinstance(devices_meta, list) and len(devices_meta) > MAX_DEVICES_PER_PUSH:
-        return APIResponse.fail("Too many devices in one push", status=201)
-    raws_by_device = await _read_raw_parts(form, devices_meta)
+        events = await _read_form_json(events_raw)
+        if not isinstance(events, list):
+            return APIResponse.fail("Invalid events JSON", status=1)
+        # Bound the work before running per-item validation over a huge array.
+        if len(events) > MAX_EVENTS_PER_PUSH:
+            return APIResponse.fail("Too many events in one push", status=201)
 
-    cursor = await db.execute(
-        "SELECT last_device_push, user_id FROM node WHERE id = ?",
-        (node_id,),
-    )
-    row = await cursor.fetchone()
-    if row is None:
-        return APIResponse.fail("Node not found", status=101)
+        try:
+            events = [e.model_dump() for e in _EVENT_ITEMS.validate_python(events)]
+        except ValidationError:
+            return APIResponse.fail("Invalid events JSON", status=1)
 
-    _, device_limit = await get_effective_limits(db, row["user_id"])
+        meta_raw = form.get("meta")
+        meta = await _read_form_json(meta_raw) if meta_raw else None
+        devices_meta = meta.get("devices", []) if isinstance(meta, dict) else []
+        if isinstance(devices_meta, list) and len(devices_meta) > MAX_DEVICES_PER_PUSH:
+            return APIResponse.fail("Too many devices in one push", status=201)
+        raws_by_device = await _read_raw_parts(form, devices_meta)
+    finally:
+        await form.close()
+
+    user_id = node["user_id"]
+    _, device_limit = await get_effective_limits(db, user_id)
     # An event batch can contain several events per disk (SMART failure,
     # threshold warning, recovery, ...). Count distinct devices, not events,
     # or a healthy-size fleet can be rejected permanently.
@@ -353,15 +323,15 @@ async def push_node_events(
     if device_limit_exceeded(device_limit, len(event_devices)):
         return APIResponse.fail(f"Exceeds device limit ({device_limit})", status=201)
 
-    triggered_events: list[tuple[int, str, int | None, str | None]] = []
-    has_alerts = await user_has_enabled_alerts(db, node["user_id"])
+    triggered_event_ids: list[int] = []
+    has_alerts = await user_has_enabled_alerts(db, user_id)
     inserted_raw_devices: set[int] = set()
+    verified_devices: dict[int, bool] = {}
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with write_tx(db):
         for evt in events:
             event_type = evt.get("event_type")
-            if event_type not in _EVENT_TYPES:
+            if event_type not in VALID_EVENT_TYPES:
                 continue
             device_id = evt.get("device_id")
             note = evt.get("summary", "")
@@ -372,116 +342,80 @@ async def push_node_events(
                 cursor = await db.execute(
                     "SELECT id FROM device WHERE device_hash = ? AND user_id = ? "
                     "AND archived = 0",
-                    (device_hash, node["user_id"]),
+                    (device_hash, user_id),
                 )
                 dev = await cursor.fetchone()
                 if dev:
                     device_id = dev["id"]
+                    verified_devices[device_id] = True
 
             if device_id:
                 # device_id comes from the node's payload: only accept it if
-                # the device belongs to the authenticated user, otherwise the
-                # event is recorded without a device association.
-                if not await device_owned(db, device_id, node["user_id"]):
+                # the device belongs to the authenticated user.
+                owned = verified_devices.get(device_id)
+                if owned is None:
+                    owned = await device_owned(db, device_id, user_id)
+                    verified_devices[device_id] = owned
+                if not owned:
                     device_id = None
 
             result = await insert_event(
-                db, node["user_id"], event_type,
+                db, user_id, event_type,
                 device_id=device_id, note=note, collected_at=collected_at,
             )
-            triggered_events.append((result["id"], event_type, device_id, note))
+            triggered_event_ids.append(result["id"])
             if has_alerts:
                 await enqueue_event_alert(
-                    db,
-                    node["user_id"],
-                    result["id"],
-                    event_type,
-                    device_id,
-                    note,
+                    db, user_id, result["id"], event_type, device_id, note,
                 )
 
-            if event_type == "device_smart_fail" and device_id:
-                await db.execute(
-                    "UPDATE device SET smart_status = 1 WHERE id = ? AND user_id = ?",
-                    (device_id, node["user_id"]),
-                )
-            elif event_type == "device_smart_success" and device_id:
-                await db.execute(
-                    "UPDATE device SET smart_status = 0 WHERE id = ? AND user_id = ?",
-                    (device_id, node["user_id"]),
-                )
+            if device_id:
+                if event_type == "device_smart_fail":
+                    await db.execute(
+                        "UPDATE device SET smart_status = 1 WHERE id = ? AND user_id = ?",
+                        (device_id, user_id),
+                    )
+                elif event_type == "device_smart_success":
+                    await db.execute(
+                        "UPDATE device SET smart_status = 0 WHERE id = ? AND user_id = ?",
+                        (device_id, user_id),
+                    )
+                elif event_type == "device_threshold_warning":
+                    await db.execute(
+                        "UPDATE device SET threshold_status = 1 WHERE id = ? AND user_id = ?",
+                        (device_id, user_id),
+                    )
+                elif event_type == "device_threshold_critical":
+                    await db.execute(
+                        "UPDATE device SET threshold_status = 2 WHERE id = ? AND user_id = ?",
+                        (device_id, user_id),
+                    )
 
-            if event_type == "device_threshold_warning" and device_id:
-                await db.execute(
-                    "UPDATE device SET threshold_status = 1 WHERE id = ? AND user_id = ?",
-                    (device_id, node["user_id"]),
-                )
-            elif event_type == "device_threshold_critical" and device_id:
-                await db.execute(
-                    "UPDATE device SET threshold_status = 2 WHERE id = ? AND user_id = ?",
-                    (device_id, node["user_id"]),
-                )
-
-            # A cycle can produce several events for one disk (SMART failure,
-            # threshold critical, ...). Store its raw snapshot only once.
-            if device_id and device_id in raws_by_device and device_id not in inserted_raw_devices:
-                raw_bytes, raw_collected_at = raws_by_device[device_id]
-                if len(raw_bytes) > MAX_RAW_COMPRESSED_SIZE:
-                    continue
-                if await device_owned(db, device_id, node["user_id"]):
-                    if raw_collected_at:
-                        await db.execute(
-                            "INSERT INTO device_raw (device_id, raw_output, add_at) VALUES (?, ?, ?)",
-                            (device_id, raw_bytes, raw_collected_at),
-                        )
-                    else:
-                        await db.execute(
-                            "INSERT INTO device_raw (device_id, raw_output) VALUES (?, ?)",
-                            (device_id, raw_bytes),
-                        )
-                    inserted_raw_devices.add(device_id)
-            elif device_id and evt.get("raw_data") and device_id not in inserted_raw_devices:
-                try:
-                    raw_bytes = base64.b64decode(evt["raw_data"])
-                    if len(raw_bytes) > MAX_RAW_COMPRESSED_SIZE:
-                        continue
-                    if await device_owned(db, device_id, node["user_id"]):
-                        if collected_at:
-                            await db.execute(
-                                "INSERT INTO device_raw (device_id, raw_output, add_at) VALUES (?, ?, ?)",
-                                (device_id, raw_bytes, collected_at),
-                            )
-                        else:
-                            await db.execute(
-                                "INSERT INTO device_raw (device_id, raw_output) VALUES (?, ?)",
-                                (device_id, raw_bytes),
-                            )
+                # Store at most one raw snapshot per device per event batch.
+                if device_id not in inserted_raw_devices:
+                    if device_id in raws_by_device:
+                        raw_bytes, raw_collected_at = raws_by_device[device_id]
+                        await insert_device_raw(db, device_id, raw_bytes, raw_collected_at)
                         inserted_raw_devices.add(device_id)
-                except Exception:
-                    pass
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
+                    elif evt.get("raw_data"):
+                        try:
+                            raw_bytes = base64.b64decode(evt["raw_data"])
+                            if len(raw_bytes) <= MAX_RAW_COMPRESSED_SIZE:
+                                await insert_device_raw(db, device_id, raw_bytes, collected_at)
+                                inserted_raw_devices.add(device_id)
+                        except Exception:
+                            pass
 
-    if has_alerts:
-        for event_id, _event_type, _device_id, _note in triggered_events:
-            background_tasks.add_task(
-                _bg_send_alerts,
-                node["user_id"],
-                event_id=event_id,
-            )
+    if has_alerts and triggered_event_ids:
+        background_tasks.add_task(_bg_send_alerts, triggered_event_ids)
 
     return APIResponse.ok()
 
 
-async def _bg_send_alerts(user_id: int, event_id: int | None = None) -> None:
-    from app.database import open_db
-
-    if event_id is None or user_id is None:
-        return
+async def _bg_send_alerts(event_ids: list[int]) -> None:
     async with open_db() as db:
-        await process_pending_event_alerts(db, event_id=event_id, limit=1)
+        for event_id in event_ids:
+            await process_pending_event_alerts(db, event_id=event_id, limit=1)
 
 
 @router.post("/{node_id}/metas", response_model=Resp, operation_id="push_metas")
@@ -494,15 +428,8 @@ async def push_node_metas(
     metas = [m.model_dump() for m in body.metas]
     if not metas:
         return APIResponse.fail("No metas provided", status=1)
-    if len(metas) > MAX_METAS_PER_PUSH:
-        return APIResponse.fail("Too many metas in one push", status=201)
 
-    await db.execute("BEGIN IMMEDIATE")
-    try:
+    async with write_tx(db):
         results = await push_metas(db, node["user_id"], metas)
-        await db.commit()
-    except Exception:
-        await db.rollback()
-        raise
 
     return APIResponse.ok({"results": results})

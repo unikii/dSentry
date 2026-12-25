@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { cn } from "@/lib/utils";
 
 interface TagEditorProps {
@@ -20,6 +20,7 @@ export function TagEditor({ tags, onSave, className, compact }: TagEditorProps) 
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
+  const skipBlurRef = useRef(false);
 
   const save = async (next: string[]) => {
     if (saving) return;
@@ -55,7 +56,7 @@ export function TagEditor({ tags, onSave, className, compact }: TagEditorProps) 
           <button
             type="button"
             aria-label={t("tags.remove", { tag })}
-            className="hover:text-destructive cursor-pointer rounded-full opacity-40 transition-opacity group-hover/tag:opacity-100"
+            className="hover:text-destructive cursor-pointer rounded-full opacity-40 transition-opacity focus-visible:opacity-100 group-hover/tag:opacity-100"
             onClick={(e) => {
               e.stopPropagation();
               void remove(tag);
@@ -71,14 +72,22 @@ export function TagEditor({ tags, onSave, className, compact }: TagEditorProps) 
           autoFocus
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          onBlur={() => void commit()}
+          onBlur={() => {
+            if (skipBlurRef.current) {
+              skipBlurRef.current = false;
+              return;
+            }
+            void commit();
+          }}
           onKeyDown={(e) => {
             e.stopPropagation();
             if (e.key === "Enter" || e.key === ",") {
               e.preventDefault();
+              skipBlurRef.current = true;
               void commit();
             }
             if (e.key === "Escape") {
+              skipBlurRef.current = true;
               setValue("");
               setEditing(false);
             }
@@ -96,6 +105,7 @@ export function TagEditor({ tags, onSave, className, compact }: TagEditorProps) 
           )}
           onClick={(e) => {
             e.stopPropagation();
+            skipBlurRef.current = false;
             setEditing(true);
           }}
         >

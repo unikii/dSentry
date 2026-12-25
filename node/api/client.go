@@ -62,20 +62,21 @@ func APIStatus(err error) int {
 func NewClient(baseURL, pushKey string, insecure bool) *Client {
 	// Normalize here too so callers cannot accidentally build `//nodes`.
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	transport := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   15 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       90 * time.Second,
-		TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: insecure,
-		},
+	// Clone DefaultTransport to preserve ProxyFromEnvironment, ForceAttemptHTTP2,
+	// and sane defaults while applying custom timeouts and TLS settings.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.TLSHandshakeTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 30 * time.Second
+	transport.ExpectContinueTimeout = 1 * time.Second
+	transport.MaxIdleConns = 10
+	transport.IdleConnTimeout = 90 * time.Second
+	transport.TLSClientConfig = &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: insecure,
 	}
 
 	return &Client{
@@ -105,7 +106,11 @@ func wrapErr(err error, url string) error {
 	return err
 }
 
-const maxHTTPErrorBody = 4096
+const (
+	maxHTTPErrorBody    = 4096
+	maxHTTPErrorDrain   = 64 << 10
+	maxJSONResponseBody = 4 << 20
+)
 
 func (c *Client) doContext(
 	ctx context.Context,
@@ -120,7 +125,9 @@ func (c *Client) doContext(
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.PushKey)
+	if c.PushKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.PushKey)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -132,14 +139,13 @@ func (c *Client) doContext(
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBody))
-		return &HTTPError{StatusCode: resp.StatusCode, Body: string(body)}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBody))
+		// Drain remainder (up to a cap) so HTTP/1.1 keep-alive connections can be reused.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPErrorDrain))
+		return &HTTPError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
 	}
 
-	if result == nil {
-		return nil
-	}
-	return json.NewDecoder(resp.Body).Decode(result)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBody)).Decode(result)
 }
 
 func (c *Client) getContext(ctx context.Context, endpoint string, result any) error {
@@ -166,7 +172,7 @@ func (c *Client) RegisterNodeContext(ctx context.Context, hostname, hostOS strin
 		return nil, err
 	}
 	if resp.Status != 0 {
-		return &resp, &APIError{Operation: "register node", Status: resp.Status, Message: resp.Message}
+		return nil, &APIError{Operation: "register node", Status: resp.Status, Message: resp.Message}
 	}
 	return &resp, nil
 }
@@ -180,7 +186,7 @@ func (c *Client) RegisterDevicesContext(ctx context.Context, nodeID int, devices
 		return nil, err
 	}
 	if resp.Status != 0 {
-		return &resp, &APIError{Operation: "register devices", Status: resp.Status, Message: resp.Message}
+		return nil, &APIError{Operation: "register devices", Status: resp.Status, Message: resp.Message}
 	}
 	return &resp, nil
 }
@@ -192,17 +198,17 @@ func (c *Client) GetConfigContext(ctx context.Context, nodeID int) (*types.Confi
 		return nil, err
 	}
 	if resp.Status != 0 {
-		return &resp, &APIError{Operation: "get config", Status: resp.Status, Message: resp.Message}
+		return nil, &APIError{Operation: "get config", Status: resp.Status, Message: resp.Message}
 	}
 	return &resp, nil
 }
 
-func (c *Client) PushMetricsContext(ctx context.Context, nodeID int, metrics []interface{}) error {
+func (c *Client) PushMetricsContext(ctx context.Context, nodeID int, metrics []any) error {
 	req := types.MetricsPushRequest{
 		SchemaVersion: types.MetricsSchemaVersion,
 		Metrics:       metrics,
 	}
-	var resp types.MetricsPushResponse
+	var resp types.StatusResponse
 	if err := c.postContext(ctx, fmt.Sprintf("/nodes/%d/metrics", nodeID), req, &resp); err != nil {
 		return err
 	}
@@ -213,7 +219,7 @@ func (c *Client) PushMetricsContext(ctx context.Context, nodeID int, metrics []i
 }
 
 func (c *Client) PushRawsContext(ctx context.Context, nodeID int, raws map[int]types.RawEntry) error {
-	var resp types.RawsPushResponse
+	var resp types.StatusResponse
 	if err := c.pushMultipartContext(ctx, fmt.Sprintf("/nodes/%d/raws", nodeID), raws, nil, &resp); err != nil {
 		return err
 	}
@@ -240,7 +246,7 @@ func (c *Client) PushEventsContext(ctx context.Context, nodeID int, events []typ
 	}
 	extraFields := map[string][]byte{"events": eventsJSON}
 
-	var resp types.EventsPushResponse
+	var resp types.StatusResponse
 	if err := c.pushMultipartContext(ctx, fmt.Sprintf("/nodes/%d/events", nodeID), raws, extraFields, &resp); err != nil {
 		return err
 	}

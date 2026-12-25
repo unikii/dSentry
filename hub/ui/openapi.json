@@ -171,7 +171,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthLogin"
+                }
               }
             }
           },
@@ -388,7 +390,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200
                 },
                 {
                   "type": "null"
@@ -1055,7 +1058,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200
                 },
                 {
                   "type": "null"
@@ -1392,7 +1396,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/APIResponse"
+                  "$ref": "#/components/schemas/DeviceMetrics"
                 }
               }
             }
@@ -1919,6 +1923,24 @@
         }
       }
     },
+    "/health": {
+      "get": {
+        "summary": "Health Check",
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/envs": {
       "get": {
         "summary": "Get Envs",
@@ -1928,7 +1950,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Envs"
+                }
               }
             }
           }
@@ -2299,6 +2323,37 @@
         "type": "object",
         "title": "DeviceList"
       },
+      "DeviceMetrics": {
+        "properties": {
+          "status": {
+            "type": "integer",
+            "title": "Status",
+            "default": 0
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": ""
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "default": false
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceMetricsPayload"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "DeviceMetrics"
+      },
       "DeviceMetricsItem": {
         "properties": {
           "DeviceHash": {
@@ -2326,6 +2381,33 @@
         "additionalProperties": true,
         "type": "object",
         "title": "DeviceMetricsItem"
+      },
+      "DeviceMetricsPayload": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "speed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceSpeedPayload"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "DeviceMetricsPayload"
       },
       "DeviceResponse": {
         "properties": {
@@ -2532,6 +2614,34 @@
         ],
         "title": "DeviceResponse"
       },
+      "DeviceSpeedPayload": {
+        "properties": {
+          "avg_write_speed_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Write Speed Bytes"
+          },
+          "avg_read_speed_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Read Speed Bytes"
+          }
+        },
+        "type": "object",
+        "title": "DeviceSpeedPayload"
+      },
       "DeviceUpdateRequest": {
         "properties": {
           "tags": {
@@ -2564,6 +2674,104 @@
         },
         "type": "object",
         "title": "DeviceUpdateRequest"
+      },
+      "Envs": {
+        "properties": {
+          "status": {
+            "type": "integer",
+            "title": "Status",
+            "default": 0
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": ""
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "default": false
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvsResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "Envs"
+      },
+      "EnvsResponse": {
+        "properties": {
+          "run_mode": {
+            "type": "string",
+            "title": "Run Mode"
+          },
+          "metrics_data_lifespan": {
+            "type": "string",
+            "title": "Metrics Data Lifespan"
+          },
+          "global_push_interval": {
+            "type": "integer",
+            "title": "Global Push Interval"
+          },
+          "global_node_per_user": {
+            "type": "integer",
+            "title": "Global Node Per User"
+          },
+          "global_device_per_node": {
+            "type": "integer",
+            "title": "Global Device Per Node"
+          },
+          "global_raw_push_base": {
+            "type": "string",
+            "title": "Global Raw Push Base"
+          },
+          "global_raw_push_plain": {
+            "type": "boolean",
+            "title": "Global Raw Push Plain"
+          },
+          "smtp_enabled": {
+            "type": "boolean",
+            "title": "Smtp Enabled"
+          },
+          "oauth_providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Oauth Providers"
+          },
+          "login_notify_banner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Notify Banner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_mode",
+          "metrics_data_lifespan",
+          "global_push_interval",
+          "global_node_per_user",
+          "global_device_per_node",
+          "global_raw_push_base",
+          "global_raw_push_plain",
+          "smtp_enabled",
+          "oauth_providers"
+        ],
+        "title": "EnvsResponse"
       },
       "EventList": {
         "properties": {
@@ -2695,6 +2903,29 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "sqlite": {
+            "type": "boolean",
+            "title": "Sqlite"
+          },
+          "victoriametrics": {
+            "type": "boolean",
+            "title": "Victoriametrics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "sqlite",
+          "victoriametrics"
+        ],
+        "title": "HealthResponse"
       },
       "Login": {
         "properties": {
@@ -3023,10 +3254,6 @@
             ],
             "title": "Host Os"
           },
-          "push_key": {
-            "type": "string",
-            "title": "Push Key"
-          },
           "push_count": {
             "type": "integer",
             "title": "Push Count"
@@ -3110,7 +3337,6 @@
           "user_id",
           "hostname",
           "host_os",
-          "push_key",
           "push_count",
           "tags",
           "last_raw_push",
@@ -3166,6 +3392,37 @@
         },
         "type": "object",
         "title": "NodeUpdateRequest"
+      },
+      "OAuthLogin": {
+        "properties": {
+          "status": {
+            "type": "integer",
+            "title": "Status",
+            "default": 0
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": ""
+          },
+          "notify": {
+            "type": "boolean",
+            "title": "Notify",
+            "default": false
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoginResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "OAuthLogin"
       },
       "PaginatedPayload_DeviceResponse_": {
         "properties": {

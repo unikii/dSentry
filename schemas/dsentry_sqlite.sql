@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS device (
     device_hash TEXT NOT NULL,
     meta_hash TEXT NOT NULL,
     device_name TEXT,
-    smart_status INTEGER,           -- 0=PASSED, 1=FAILED
+    smart_status INTEGER,           -- 0=PASSED, 1=FAILED, 2=UNKNOWN/N/A
     threshold_status INTEGER DEFAULT 0, -- 0=PASSED, 1=WARNING, 2=FAILED
     last_event_at TEXT,             -- datetime of most recent event
     smart_enabled INTEGER,          -- 0/1
@@ -74,11 +74,11 @@ ata_hdd: {
     min_temperature_celsius, max_temperature_celsius
 }
 scsi_ssd: {
-    logical_unit_id, manufacturing_date, drive_trip_temperature,
+    wwn, manufacturing_date, drive_trip_temperature,
     ssd_tbw_warranty
 }
 scsi_hdd: {
-    logical_unit_id, manufacturing_date, drive_trip_temperature,
+    wwn, form_factor, rotation_rate, manufacturing_date, drive_trip_temperature,
     hdd_specified_cycle_count, hdd_specified_load_unload_count
 }
 */
@@ -94,7 +94,8 @@ CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
     event_type TEXT NOT NULL,       -- device_smart_fail | device_smart_success |
-                                    -- device_threshold_warning | device_threshold_critical
+                                    -- device_threshold_warning | device_threshold_critical |
+                                    -- device_missing | device_online
     device_id INTEGER REFERENCES device(id) ON DELETE SET NULL,
     note TEXT,
     alert_at TEXT DEFAULT NULL,
@@ -139,9 +140,10 @@ CREATE TABLE IF NOT EXISTS user_alert (
 -- ========== INDEXES ==========
 CREATE INDEX IF NOT EXISTS idx_node_user_id ON node(user_id);
 CREATE INDEX IF NOT EXISTS idx_device_user_archived ON device(user_id, archived);
-CREATE INDEX IF NOT EXISTS idx_device_hash ON device(device_hash);
 CREATE INDEX IF NOT EXISTS idx_device_raw_device_addat ON device_raw(device_id, add_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_user_addat ON events(user_id, add_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_device_user ON events(device_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_event_alert_queue_due ON event_alert_queue(next_at);
 CREATE INDEX IF NOT EXISTS idx_user_alert_user ON user_alert(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);

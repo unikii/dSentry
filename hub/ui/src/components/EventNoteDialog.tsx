@@ -1,6 +1,6 @@
 import type { EventResponse } from "@/client";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { eventTypeLabel } from "@/lib/constants";
 import { formatDateTime } from "@/lib/format";
 

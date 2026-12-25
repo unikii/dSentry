@@ -1290,3 +1290,158 @@ func TestDeliverClearsDeviceIDsWhenHubKnowsNoDevices(t *testing.T) {
 		t.Fatalf("outbox = %+v, want the live metrics queued for replay", saved.Outbox)
 	}
 }
+
+// TestFlushOutboxDoesNotDropOnMalformedProxyResponse ensures a reverse proxy
+// returning non-JSON HTTP 200 (e.g. HTML error page) pauses the flush instead
+// of deleting valid queued events as "corrupt".
+func TestFlushOutboxDoesNotDropOnMalformedProxyResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<html><body>502 Bad Gateway</body></html>`))
+	}))
+	defer server.Close()
+
+	oldLog := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(oldLog)
+
+	sm := config.NewStateManager(filepath.Join(t.TempDir(), "state.json"))
+	if err := sm.Save(&types.NodeState{
+		NodeID:  1,
+		Devices: map[string]types.DeviceState{},
+		Outbox: []types.OutboxEntry{{
+			Kind:    types.OutboxKindEvents,
+			At:      "e1",
+			Payload: mustJSON(t, []types.DeviceEvent{{DeviceHash: "a", EventType: types.EventTypeSmartFail}}),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := New(api.NewClient(server.URL, "test-key", false), &config.Config{}, sm, scanner.New(&config.Config{}), 1)
+	pl.flushOutbox(context.Background(), true, true)
+
+	saved, err := sm.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Outbox) != 1 {
+		t.Fatalf("valid outbox entry was dropped on malformed HTTP 200 response: %+v", saved.Outbox)
+	}
+}
+
+// TestFlushOutboxRawScheduleRejectionDoesNotBlockEvents verifies that a
+// "Raw push not required" envelope response does not head-of-line block
+// queued events behind the raw entry.
+func TestFlushOutboxRawScheduleRejectionDoesNotBlockEvents(t *testing.T) {
+	var eventPushes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/raws"):
+			_, _ = w.Write([]byte(`{"status":1,"message":"Raw push not required at this time"}`))
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			eventPushes.Add(1)
+			_, _ = w.Write([]byte(`{"status":0,"message":""}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	oldLog := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(oldLog)
+
+	sm := config.NewStateManager(filepath.Join(t.TempDir(), "state.json"))
+	if err := sm.Save(&types.NodeState{
+		NodeID:  1,
+		Devices: map[string]types.DeviceState{},
+		Outbox: []types.OutboxEntry{
+			{Kind: types.OutboxKindRaws, At: "r1", Payload: mustJSON(t, map[int]types.RawEntry{3: {Data: []byte("raw")}})},
+			{Kind: types.OutboxKindEvents, At: "e1", Payload: mustJSON(t, []types.DeviceEvent{{DeviceHash: "a", EventType: types.EventTypeSmartFail}})},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := New(api.NewClient(server.URL, "test-key", false), &config.Config{}, sm, scanner.New(&config.Config{}), 1)
+	pl.flushOutbox(context.Background(), false, true)
+
+	if got := eventPushes.Load(); got != 1 {
+		t.Fatalf("event pushes = %d, want 1 (raw rejection must not block events)", got)
+	}
+	saved, err := sm.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Outbox) != 1 || saved.Outbox[0].Kind != types.OutboxKindRaws {
+		t.Fatalf("outbox = %+v, want only deferred raw entry remaining", saved.Outbox)
+	}
+}
+
+// TestRunWithContextReturnsFatalOnDeviceLimitDuringDueCycle ensures
+// StatusExceedsDeviceLimit returned during collect()'s hot-plug registration
+// terminates the loop with ErrFatal instead of being swallowed.
+func TestRunWithContextReturnsFatalOnDeviceLimitDuringDueCycle(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper unavailable on Windows")
+	}
+
+	oldLog := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(oldLog)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/configs"):
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			_, _ = w.Write([]byte(`{"status":0,"payload":{"push_interval":60,"push_raw":false,"push_raw_plain":true,"last_metrics_push":null,"server_time":"` + now + `"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/devices"):
+			_, _ = w.Write([]byte(`{"status":201,"message":"Exceeds device limit"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cfg := &config.Config{Commands: config.CommandsConfig{
+		SmartctlBin:      writeMetricsSmartctl(t),
+		MetricsScanArgs:  "--scan --json",
+		MetricsSmartArgs: "-x --json",
+	}}
+	pl := New(api.NewClient(server.URL, "test-key", false), cfg, config.NewStateManager(filepath.Join(t.TempDir(), "state.json")), scanner.New(cfg), 1)
+	err := pl.RunWithContext(context.Background())
+	if !errors.Is(err, ErrFatal) {
+		t.Fatalf("RunWithContext error = %v, want ErrFatal on StatusExceedsDeviceLimit", err)
+	}
+}
+
+// TestEvictOutboxPreservesEventsOverMetrics ensures critical events are not
+// evicted before older metrics when the outbox hits maxOutboxEntries.
+func TestEvictOutboxPreservesEventsOverMetrics(t *testing.T) {
+	oldLog := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(oldLog)
+
+	state := &types.NodeState{Devices: map[string]types.DeviceState{}}
+	pl := New(nil, &config.Config{}, nil, nil, 1)
+	pl.enqueueOutbox(state, types.OutboxKindEvents, []types.DeviceEvent{{DeviceHash: "a", EventType: types.EventTypeSmartFail}})
+	for i := 0; i < maxOutboxEntries; i++ {
+		pl.enqueueOutbox(state, types.OutboxKindMetrics, []any{map[string]any{"DeviceHash": "a"}})
+	}
+	if len(state.Outbox) != maxOutboxEntries {
+		t.Fatalf("outbox len = %d, want %d", len(state.Outbox), maxOutboxEntries)
+	}
+	foundEvent := false
+	for _, e := range state.Outbox {
+		if e.Kind == types.OutboxKindEvents {
+			foundEvent = true
+			break
+		}
+	}
+	if !foundEvent {
+		t.Fatal("critical event was evicted ahead of metrics entries")
+	}
+}

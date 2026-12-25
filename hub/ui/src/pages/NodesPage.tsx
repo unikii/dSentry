@@ -12,11 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useAuth } from "@/context/use-auth";
-import { useEnvs } from "@/context/use-envs";
-import { useLanguage } from "@/context/use-lang";
+import { useAuth } from "@/context/auth-context";
+import { useEnvs } from "@/context/envs-context";
+import { useLanguage } from "@/context/lang-context";
 import { unwrap } from "@/lib/api";
-import { parseUTC } from "@/lib/format";
+import { formatNumber, isNodeOffline, nodeOfflineMinutes } from "@/lib/format";
 import { useNow } from "@/lib/use-now";
 import { usePagedList } from "@/lib/use-paged-list";
 
@@ -71,18 +71,28 @@ export function NodesPage() {
   }, []);
 
   useEffect(() => {
-    void reloadAllNodes();
-  }, [reloadAllNodes]);
+    if (!keyword && !loading) {
+      setAllNodes(total);
+    }
+  }, [keyword, loading, total]);
+
+  const handleAddOpenChange = useCallback(
+    (open: boolean) => {
+      setAddOpen(open);
+      if (!open) {
+        void reload();
+        if (keyword) void reloadAllNodes();
+      }
+    },
+    [keyword, reload, reloadAllNodes],
+  );
 
   const nodeLimit = user?.node_limit ?? envs?.global_node_per_user ?? 20;
   const registeredNodes = allNodes ?? total;
   const canAdd = registeredNodes < nodeLimit;
 
-  const intervalMs = ((envs?.global_push_interval ?? 5) + 5) * 60_000;
-  const online = items.filter((n) => {
-    const last = parseUTC(n.last_metrics_push);
-    return !!last && now - last.getTime() <= intervalMs;
-  }).length;
+  const offlineMinutes = nodeOfflineMinutes(envs?.global_push_interval);
+  const online = items.filter((n) => !isNodeOffline(n.last_metrics_push, envs?.global_push_interval, now)).length;
   const offline = items.length - online;
   const linkedDevices = items.reduce((sum, n) => sum + (n.last_device_push?.length ?? 0), 0);
   const totalPushes = items.reduce((sum, n) => sum + (n.push_count ?? 0), 0);
@@ -91,13 +101,14 @@ export function NodesPage() {
     <>
       <PageHeader
         title={t("nodes.title")}
-        description={loading ? t("common.loading") : t("nodes.registered", { total: registeredNodes, limit: nodeLimit })}
+        description={
+          loading
+            ? t("common.loading")
+            : t("nodes.registered", { total: registeredNodes, limit: nodeLimit, count: registeredNodes })
+        }
       >
         <RefreshButton
-          onRefresh={() => {
-            void reloadAllNodes();
-            void reload(true);
-          }}
+          onRefresh={() => Promise.all([reload(true), keyword ? reloadAllNodes() : Promise.resolve()])}
           disabled={loading}
           label={t("nodes.refresh")}
         />
@@ -114,7 +125,7 @@ export function NodesPage() {
             icon={Wifi}
             label={t("node.online")}
             value={online}
-            hint={t("nodes.registered", { total: registeredNodes, limit: nodeLimit })}
+            hint={t("nodes.registered", { total: registeredNodes, limit: nodeLimit, count: registeredNodes })}
             tone={online > 0 ? "success" : "neutral"}
             className="bg-card/70 backdrop-blur-xl"
           />
@@ -122,7 +133,7 @@ export function NodesPage() {
             icon={WifiOff}
             label={t("node.offline")}
             value={offline}
-            hint={t("node.offlineTip", { minutes: (envs?.global_push_interval ?? 5) + 5 })}
+            hint={t("node.offlineTip", { minutes: offlineMinutes })}
             tone={offline > 0 ? "warning" : "success"}
             className="bg-card/70 backdrop-blur-xl"
           />
@@ -137,7 +148,7 @@ export function NodesPage() {
           <StatCard
             icon={Activity}
             label={t("node.pushes")}
-            value={totalPushes.toLocaleString()}
+            value={formatNumber(totalPushes)}
             hint={`${items.length} ${t("nav.nodes")}`}
             tone="info"
             className="bg-card/70 backdrop-blur-xl"
@@ -214,6 +225,7 @@ export function NodesPage() {
             <NodeCard
               key={n.id}
               node={n}
+              now={now}
               onChanged={patchItem}
               onDeleted={(id) => {
                 removeItem(id);
@@ -228,16 +240,7 @@ export function NodesPage() {
         <Pagination page={page} pages={pages} total={total} limit={limit} onPage={setPage} onLimit={(l) => { setLimit(l); setPage(1); }} />
       </div>
 
-      <AddNodeDialog
-        open={addOpen}
-        onOpenChange={(o) => {
-          setAddOpen(o);
-          if (!o) {
-            void reload();
-            void reloadAllNodes();
-          }
-        }}
-      />
+      <AddNodeDialog open={addOpen} onOpenChange={handleAddOpenChange} />
     </>
   );
 }

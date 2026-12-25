@@ -11,18 +11,18 @@ from app.config import settings
 logger = logging.getLogger("dsentry.db")
 
 
-def _resolve_schema_path() -> Path:
+def resolve_schema_file(filename: str) -> Path:
     here = Path(__file__).resolve()
     candidates: list[Path] = [
-        Path.cwd() / "schemas" / "dsentry_sqlite.sql",
-        Path("/hub/schemas/dsentry_sqlite.sql"),
+        Path.cwd() / "schemas" / filename,
+        Path("/hub/schemas") / filename,
     ]
     # Walk up from this file: repo layout needs parents[3]
     # (hub/api/app/database.py -> repo root), docker layout needs
     # parents[1] (/hub/app/database.py -> /hub). Iterating avoids
     # IndexError on shallow paths like /hub/app/database.py.
     for p in here.parents:
-        candidates.append(p / "schemas" / "dsentry_sqlite.sql")
+        candidates.append(p / "schemas" / filename)
     for p in candidates:
         try:
             if p.exists():
@@ -39,7 +39,7 @@ def _load_schema_sql() -> str:
     global _SQLITE_SCHEMA_SQL
     if _SQLITE_SCHEMA_SQL is not None:
         return _SQLITE_SCHEMA_SQL
-    schema_path = _resolve_schema_path()
+    schema_path = resolve_schema_file("dsentry_sqlite.sql")
     try:
         with schema_path.open() as f:
             _SQLITE_SCHEMA_SQL = f.read()
@@ -105,6 +105,7 @@ async def init_sqlite() -> None:
         pass
     async with aiosqlite.connect(settings.sqlite_path) as db:
         await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA foreign_keys=ON")
         await _init_schema(db)
     # The database holds push keys, alert targets/tokens, and password hashes.
     # Keep it private even on a shared host.
@@ -135,3 +136,21 @@ async def open_db() -> AsyncIterator[aiosqlite.Connection]:
         yield db
     finally:
         await db.close()
+
+
+@asynccontextmanager
+async def write_tx(db: aiosqlite.Connection) -> AsyncIterator[None]:
+    """Run statements inside a serialized BEGIN IMMEDIATE transaction.
+
+    Rolls back cleanly on any unhandled exception or if the block exits
+    without committing.
+    """
+    await db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        if db.in_transaction:
+            await db.commit()
+    except BaseException:
+        if db.in_transaction:
+            await db.rollback()
+        raise

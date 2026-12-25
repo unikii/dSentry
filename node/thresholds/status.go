@@ -1,6 +1,7 @@
 package thresholds
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -51,13 +52,14 @@ func computeSingleAtaStatus(id int, attr *AtaAttrInput) SmartAttrThresholdResult
 		Status:      AttrStatusPassed,
 	}
 
-	if strings.ToUpper(attr.WhenFailed) == "FAILING_NOW" {
+	whenFailed := strings.ToUpper(strings.TrimSpace(attr.WhenFailed))
+	if whenFailed == "NOW" || whenFailed == "FAILING_NOW" {
 		result.Status = AttrStatusFailed
 		result.StatusReason = "Attribute is failing manufacturer SMART threshold"
 		return result
 	}
 
-	if strings.ToUpper(attr.WhenFailed) == "IN_THE_PAST" {
+	if whenFailed == "PAST" || whenFailed == "IN_THE_PAST" {
 		result.Status = AttrStatusWarning
 		result.StatusReason = "Attribute has previously failed manufacturer SMART threshold"
 	}
@@ -77,9 +79,21 @@ func computeSingleAtaStatus(id int, attr *AtaAttrInput) SmartAttrThresholdResult
 		value = attr.RawValue
 	}
 
+	minLow := smartMetadata.ObservedThresholds[0].Low
+	lowAFR := smartMetadata.ObservedThresholds[0].AnnualFailureRate
+	maxHigh := smartMetadata.ObservedThresholds[0].High
+	highAFR := smartMetadata.ObservedThresholds[0].AnnualFailureRate
+
 	for _, obsThresh := range smartMetadata.ObservedThresholds {
-		if ((obsThresh.Low == obsThresh.High) && value == obsThresh.Low) ||
-			(obsThresh.Low <= value && value <= obsThresh.High) {
+		if obsThresh.Low < minLow {
+			minLow = obsThresh.Low
+			lowAFR = obsThresh.AnnualFailureRate
+		}
+		if obsThresh.High > maxHigh {
+			maxHigh = obsThresh.High
+			highAFR = obsThresh.AnnualFailureRate
+		}
+		if obsThresh.Low <= value && value <= obsThresh.High {
 			result.FailureRate = obsThresh.AnnualFailureRate
 
 			if smartMetadata.Critical {
@@ -103,6 +117,21 @@ func computeSingleAtaStatus(id int, attr *AtaAttrInput) SmartAttrThresholdResult
 	}
 
 	if smartMetadata.Critical {
+		// Values beyond the worst observed failure bucket are strictly worse
+		// than the highest observed failure rate, not merely a warning.
+		worseThanObserved := false
+		if smartMetadata.DisplayType == AtaSmartAttributeDisplayTypeNormalized {
+			worseThanObserved = value < minLow && lowAFR >= 0.10
+		} else if smartMetadata.Ideal == ObservedThresholdIdealLow {
+			worseThanObserved = value > maxHigh && highAFR >= 0.10
+		} else if smartMetadata.Ideal == ObservedThresholdIdealHigh {
+			worseThanObserved = value < minLow && lowAFR >= 0.10
+		}
+		if worseThanObserved {
+			result.Status = AttrStatusFailed
+			result.StatusReason = "Critical Attribute exceeds observed failure thresholds"
+			return result
+		}
 		if result.Status == AttrStatusPassed {
 			result.Status = AttrStatusWarning
 		}
@@ -130,21 +159,29 @@ func PrepareAtaTransformedValues(attrs map[int]*AtaAttrInput) {
 	}
 }
 
+var (
+	nvmeMetaLookup = buildSimpleLookup(NvmeMetadata)
+	scsiMetaLookup = buildSimpleLookup(ScsiMetadata)
+)
+
+func buildSimpleLookup(src map[string]SimpleAttributeMetadata) metadataLookup {
+	meta := make(metadataLookup, len(src))
+	for k, v := range src {
+		meta[k] = attrMeta{Ideal: v.Ideal, Critical: v.Critical}
+	}
+	return meta
+}
+
 func ComputeNvmeAttributeStatuses(health *NvmeHealthInput) (map[string]SmartAttrThresholdResult, int) {
 	attrs := []attrInput{
 		{"critical_warning", int64(health.CriticalWarning), 0},
 		{"available_spare", int64(health.AvailableSpare), int64(health.AvailableSpareThreshold)},
 		{"percentage_used", int64(health.PercentageUsed), 100},
-		{"media_errors", int64(health.MediaErrors), 0},
-		{"num_err_log_entries", int64(health.NumErrLogEntries), -1},
+		{"media_errors", health.MediaErrors, 0},
+		{"num_err_log_entries", health.NumErrLogEntries, -1},
 	}
 
-	meta := make(metadataLookup, len(NvmeMetadata))
-	for k, v := range NvmeMetadata {
-		meta[k] = attrMeta{Ideal: v.Ideal, Critical: v.Critical}
-	}
-
-	results, overallStatus := computeAttrResults(attrs, meta)
+	results, overallStatus := computeAttrResults(attrs, nvmeMetaLookup)
 
 	// Temperature has no fixed numeric threshold in NvmeMetadata; use the
 	// drive-reported warning/critical composite thresholds instead.
@@ -173,19 +210,6 @@ func ComputeNvmeAttributeStatuses(health *NvmeHealthInput) (map[string]SmartAttr
 		}
 	}
 
-	infoAttrs := []string{"data_units_read", "data_units_written", "host_reads",
-		"host_writes", "controller_busy_time", "power_cycles",
-		"power_on_hours", "unsafe_shutdowns", "warning_temp_time",
-		"critical_comp_time"}
-	for _, id := range infoAttrs {
-		if _, exists := results[id]; !exists {
-			results[id] = SmartAttrThresholdResult{
-				AttributeID: id,
-				Status:      AttrStatusPassed,
-			}
-		}
-	}
-
 	return results, overallStatus
 }
 
@@ -197,34 +221,20 @@ type NvmeHealthInput struct {
 	AvailableSpare            int
 	AvailableSpareThreshold   int
 	PercentageUsed            int
-	MediaErrors               int
-	NumErrLogEntries          int
+	MediaErrors               int64
+	NumErrLogEntries          int64
 }
 
 func ComputeScsiAttributeStatuses(scsiInput *ScsiAttrInput) (map[string]SmartAttrThresholdResult, int) {
 	attrs := []attrInput{
 		{"scsi_grown_defect_list", scsiInput.GrownDefectList, 0},
-		{"read_errors_corrected_by_eccfast", scsiInput.ReadErrorsCorrectedByEccFast, -1},
-		{"read_errors_corrected_by_eccdelayed", scsiInput.ReadErrorsCorrectedByEccDelayed, -1},
 		{"read_errors_corrected_by_rereads_rewrites", scsiInput.ReadErrorsCorrectedByRereads, 0},
-		{"read_total_errors_corrected", scsiInput.ReadTotalErrorsCorrected, -1},
-		{"read_correction_algorithm_invocations", scsiInput.ReadCorrectionAlgorithmInvocations, -1},
 		{"read_total_uncorrected_errors", scsiInput.ReadTotalUncorrectedErrors, 0},
-		{"write_errors_corrected_by_eccfast", scsiInput.WriteErrorsCorrectedByEccFast, -1},
-		{"write_errors_corrected_by_eccdelayed", scsiInput.WriteErrorsCorrectedByEccDelayed, -1},
 		{"write_errors_corrected_by_rereads_rewrites", scsiInput.WriteErrorsCorrectedByRereads, 0},
-		{"write_total_errors_corrected", scsiInput.WriteTotalErrorsCorrected, -1},
-		{"write_correction_algorithm_invocations", scsiInput.WriteCorrectionAlgorithmInvocations, -1},
 		{"write_total_uncorrected_errors", scsiInput.WriteTotalUncorrectedErrors, 0},
 	}
 
-	meta := make(metadataLookup, len(ScsiMetadata))
-	for k, v := range ScsiMetadata {
-		meta[k] = attrMeta{Ideal: v.Ideal, Critical: v.Critical}
-	}
-
-	results, overallStatus := computeAttrResults(attrs, meta)
-	return results, overallStatus
+	return computeAttrResults(attrs, scsiMetaLookup)
 }
 
 type attrInput struct {
@@ -294,19 +304,11 @@ func computeAttrResults(attrs []attrInput, meta metadataLookup) (map[string]Smar
 }
 
 type ScsiAttrInput struct {
-	GrownDefectList                     int64
-	ReadErrorsCorrectedByEccFast        int64
-	ReadErrorsCorrectedByEccDelayed     int64
-	ReadErrorsCorrectedByRereads        int64
-	ReadTotalErrorsCorrected            int64
-	ReadCorrectionAlgorithmInvocations  int64
-	ReadTotalUncorrectedErrors          int64
-	WriteErrorsCorrectedByEccFast       int64
-	WriteErrorsCorrectedByEccDelayed    int64
-	WriteErrorsCorrectedByRereads       int64
-	WriteTotalErrorsCorrected           int64
-	WriteCorrectionAlgorithmInvocations int64
-	WriteTotalUncorrectedErrors         int64
+	GrownDefectList               int64
+	ReadErrorsCorrectedByRereads  int64
+	ReadTotalUncorrectedErrors    int64
+	WriteErrorsCorrectedByRereads int64
+	WriteTotalUncorrectedErrors   int64
 }
 
 func GenerateThresholdSummary(attrStatuses map[string]SmartAttrThresholdResult) string {
@@ -316,13 +318,14 @@ func GenerateThresholdSummary(attrStatuses map[string]SmartAttrThresholdResult) 
 
 	var failedAttrs, warningAttrs []string
 	for id, result := range attrStatuses {
-		displayName := id
 		if result.Status == AttrStatusFailed {
-			failedAttrs = append(failedAttrs, displayName)
+			failedAttrs = append(failedAttrs, id)
 		} else if result.Status == AttrStatusWarning {
-			warningAttrs = append(warningAttrs, displayName)
+			warningAttrs = append(warningAttrs, id)
 		}
 	}
+	sort.Strings(failedAttrs)
+	sort.Strings(warningAttrs)
 
 	var parts []string
 	if len(failedAttrs) > 0 {

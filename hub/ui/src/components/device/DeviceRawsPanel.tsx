@@ -3,10 +3,11 @@ import { FileJson, FileText, Loader2 } from "lucide-react";
 import { getDeviceRaw, getDeviceRaws, type RawDetail, type RawListItem } from "@/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { unwrap } from "@/lib/api";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { formatDateTime } from "@/lib/format";
 import { toastError } from "@/lib/toast";
@@ -66,7 +67,10 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
     unwrap(
       getDeviceRaws({
         path: { device_id: deviceId },
-        query: s && e ? { start: s, end: e } : {},
+        query: {
+          ...(s ? { start: s } : {}),
+          ...(e ? { end: e } : {}),
+        },
       }),
     )
       .then((result) => {
@@ -81,9 +85,14 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
   }, [deviceId]);
 
   useEffect(() => {
+    setStart("");
+    setEnd("");
     // loadList bumps the request id, so an in-flight request from a previous
-    // device becomes stale as soon as the effect reruns.
+    // device becomes stale as soon as the effect reruns or unmounts.
     void loadList();
+    return () => {
+      listRequest.current += 1;
+    };
   }, [loadList]);
 
   useEffect(() => {
@@ -115,14 +124,14 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-end gap-2">
         <div className="grid gap-1">
-          <span className="text-muted-foreground text-xs">{t("common.from")}</span>
-          <Input type="date" value={start} onChange={(e) => setStart(e.target.value)} className="w-36" />
+          <Label htmlFor="raw-start" className="text-muted-foreground text-xs font-normal">{t("common.from")}</Label>
+          <Input id="raw-start" type="date" value={start} onChange={(e) => setStart(e.target.value)} className="w-36" />
         </div>
         <div className="grid gap-1">
-          <span className="text-muted-foreground text-xs">{t("common.to")}</span>
-          <Input type="date" value={end} onChange={(e) => setEnd(e.target.value)} className="w-36" />
+          <Label htmlFor="raw-end" className="text-muted-foreground text-xs font-normal">{t("common.to")}</Label>
+          <Input id="raw-end" type="date" value={end} onChange={(e) => setEnd(e.target.value)} className="w-36" />
         </div>
-        <Button variant="outline" size="sm" disabled={!start || !end} onClick={() => loadList(start, end)}>
+        <Button variant="outline" size="sm" disabled={!start && !end} onClick={() => loadList(start, end)}>
           {t("common.apply")}
         </Button>
         {(start || end) && (
@@ -187,7 +196,7 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
               </div>
             ) : detail ? (
               rawAsJson ? (
-                <Tabs defaultValue="json">
+                <Tabs key={detail.id} defaultValue="json">
                   <TabsList>
                     <TabsTrigger value="json">
                       <FileJson className="size-4" /> JSON

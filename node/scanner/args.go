@@ -2,12 +2,17 @@ package scanner
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 )
 
 // splitCommandArgs handles the small shell-like syntax needed by smartctl
 // configuration without invoking a shell.
 func splitCommandArgs(input string) ([]string, error) {
+	return splitCommandArgsForOS(input, runtime.GOOS == "windows")
+}
+
+func splitCommandArgsForOS(input string, isWindows bool) ([]string, error) {
 	var args []string
 	var current strings.Builder
 	var quote rune
@@ -22,7 +27,8 @@ func splitCommandArgs(input string) ([]string, error) {
 		}
 	}
 
-	for _, r := range input {
+	runes := []rune(input)
+	for i, r := range runes {
 		if escaped {
 			current.WriteRune(r)
 			haveValue = true
@@ -30,9 +36,13 @@ func splitCommandArgs(input string) ([]string, error) {
 			continue
 		}
 		if r == '\\' && quote != '\'' {
-			escaped = true
-			haveValue = true
-			continue
+			// On Windows, preserve literal path backslashes (e.g. C:\foo\bar)
+			// and only treat backslash as an escape before a double quote.
+			if !isWindows || (i+1 < len(runes) && runes[i+1] == '"') {
+				escaped = true
+				haveValue = true
+				continue
+			}
 		}
 		if quote != 0 {
 			if r == quote {

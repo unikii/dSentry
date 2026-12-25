@@ -4,7 +4,7 @@
   "version": 1,
   "measurements": {
     "device_metric": {
-      "description": "Raw 5-min SMART metric samples",
+      "description": "Periodic SMART metric samples",
       "tags": ["device_id"],
       "fields": [
         {

@@ -1,18 +1,38 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import ipaddress
 import logging
 import re
 import socket
-from urllib.parse import parse_qs, urlencode, urlparse, urlsplit, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunparse
 
 import apprise
 from aiosqlite import Connection
 
 from app.config import settings
-from app.constants import MAX_ENABLED_ALERTS, UNHANDLED_EVENT_TYPES
+from app.constants import (
+    MAX_ALERTS_PER_USER,
+    MAX_ENABLED_ALERTS,
+    UNHANDLED_EVENT_TYPES,
+)
+from app.database import write_tx
 from app.utils import parse_utc_datetime, stringify_timestamps
 
 logger = logging.getLogger("dsentry.alert")
+
+# Dedicated bounded executor for outbound Apprise HTTP calls so slow/hanging
+# alert targets can never starve FastAPI's default threadpool.
+_ALERT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dsentry-alert")
+_ALERT_NOTIFY_TIMEOUT_SECONDS = 15.0
+
+# Caps on Apprise per-URL request timeout / connect timeout parameters.
+_DEFAULT_RTO_SECONDS = 10
+_DEFAULT_CTO_SECONDS = 5
+
+_PRIVATE_TARGET_ERROR = (
+    "Private alert destinations are disabled; set ALERT_ALLOW_PRIVATE_TARGETS=true "
+    "only for a trusted self-hosted target"
+)
 
 EVENT_LABELS = {
     "device_smart_fail": "SMART Failure",
@@ -87,6 +107,17 @@ def _apprise_client() -> apprise.Apprise:
     return apprise.Apprise(asset=_APPRISE_ASSET)
 
 
+async def _notify_with_timeout(apobj: apprise.Apprise, *, title: str, body: str) -> bool:
+    loop = asyncio.get_running_loop()
+    return await asyncio.wait_for(
+        loop.run_in_executor(
+            _ALERT_EXECUTOR,
+            lambda: apobj.notify(title=title, body=body),
+        ),
+        timeout=_ALERT_NOTIFY_TIMEOUT_SECONDS,
+    )
+
+
 def _validate_alert_target(alert_type: str, alert_target: str) -> str:
     """Strip and validate an alert target before it reaches Apprise."""
     if alert_type not in VALID_ALERT_TYPES:
@@ -137,10 +168,7 @@ def _validate_network_target(
 
     normalized_host = host.rstrip(".").lower()
     if normalized_host in PRIVATE_HOSTNAMES or normalized_host.endswith((".localhost", ".local")):
-        raise ValueError(
-            "Private alert destinations are disabled; set ALERT_ALLOW_PRIVATE_TARGETS=true "
-            "only for a trusted self-hosted target"
-        )
+        raise ValueError(_PRIVATE_TARGET_ERROR)
 
     try:
         addresses = socket.getaddrinfo(normalized_host, None)
@@ -152,18 +180,16 @@ def _validate_network_target(
     if not addresses:
         return
 
-    private_message = (
-        "Private alert destinations are disabled; set ALERT_ALLOW_PRIVATE_TARGETS=true "
-        "only for a trusted self-hosted target"
-    )
     for info in addresses:
         address_text = info[4][0]
         try:
             address = ipaddress.ip_address(address_text)
         except ValueError:
             continue
-        if not address.is_global:
-            raise ValueError(private_message)
+        # Python's IPv4Address.is_global is True for multicast (224.0.0.0/4);
+        # reject multicast explicitly alongside non-global addresses.
+        if not address.is_global or address.is_multicast:
+            raise ValueError(_PRIVATE_TARGET_ERROR)
 
 
 async def _validate_alert_target_async(alert_type: str, alert_target: str) -> str:
@@ -184,18 +210,24 @@ async def create_alert(
     alert_type: str,
     alert_target: str,
 ) -> dict:
-    if alert_type not in VALID_ALERT_TYPES:
-        raise ValueError(f"Invalid alert type: {alert_type}")
     alert_target = await _validate_alert_target_async(alert_type, alert_target)
 
-    cursor = await db.execute(
-        "INSERT INTO user_alert (user_id, alert_name, alert_type, alert_target) "
-        "VALUES (?, ?, ?, ?) RETURNING *",
-        (user_id, alert_name, alert_type, alert_target),
-    )
-    row = await cursor.fetchone()
-    await db.commit()
-    return _format_alert(dict(row))
+    async with write_tx(db):
+        cursor = await db.execute(
+            "SELECT COUNT(*) FROM user_alert WHERE user_id = ?",
+            (user_id,),
+        )
+        count = (await cursor.fetchone())[0]
+        if count >= MAX_ALERTS_PER_USER:
+            raise ValueError(f"Maximum {MAX_ALERTS_PER_USER} alert methods per user")
+
+        cursor = await db.execute(
+            "INSERT INTO user_alert (user_id, alert_name, alert_type, alert_target) "
+            "VALUES (?, ?, ?, ?) RETURNING *",
+            (user_id, alert_name, alert_type, alert_target),
+        )
+        row = await cursor.fetchone()
+    return stringify_timestamps(dict(row), "add_at", "edit_at")
 
 
 async def list_alerts(db: Connection, user_id: int) -> list[dict]:
@@ -204,7 +236,7 @@ async def list_alerts(db: Connection, user_id: int) -> list[dict]:
         (user_id,),
     )
     rows = await cursor.fetchall()
-    return [_format_alert(dict(r)) for r in rows]
+    return [stringify_timestamps(dict(r), "add_at", "edit_at") for r in rows]
 
 
 async def update_alert(
@@ -225,14 +257,12 @@ async def update_alert(
 
     existing = dict(existing_row)
 
-    if enabled is True:
-        if existing["alert_type"] == "email":
-            smtp_url = settings.smtp_url
-            if not smtp_url:
-                raise ValueError("SMTP_URL is not configured — email alerts unavailable")
+    if enabled is True and existing["alert_type"] == "email":
+        if not settings.smtp_url:
+            raise ValueError("SMTP_URL is not configured — email alerts unavailable")
 
     fields = []
-    args = []
+    args: list[object] = []
 
     if alert_name is not None:
         fields.append("alert_name = ?")
@@ -246,7 +276,7 @@ async def update_alert(
         args.append(1 if enabled else 0)
 
     if not fields:
-        return _format_alert(existing)
+        return stringify_timestamps(existing, "add_at", "edit_at")
 
     fields.append("edit_at = datetime('now')")
     args.extend([alert_id, user_id])
@@ -269,9 +299,14 @@ async def update_alert(
     await db.commit()
     if row is None:
         if enabled is True:
-            raise ValueError(f"Maximum {MAX_ENABLED_ALERTS} enabled alert methods per user")
+            check = await db.execute(
+                "SELECT 1 FROM user_alert WHERE id = ? AND user_id = ?",
+                (alert_id, user_id),
+            )
+            if await check.fetchone() is not None:
+                raise ValueError(f"Maximum {MAX_ENABLED_ALERTS} enabled alert methods per user")
         return None
-    return _format_alert(dict(row))
+    return stringify_timestamps(dict(row), "add_at", "edit_at")
 
 
 async def delete_alert(db: Connection, alert_id: int, user_id: int) -> bool:
@@ -290,7 +325,7 @@ async def get_enabled_alerts_for_user(db: Connection, user_id: int) -> list[dict
         (user_id,),
     )
     rows = await cursor.fetchall()
-    return [_format_alert(dict(r)) for r in rows]
+    return [stringify_timestamps(dict(r), "add_at", "edit_at") for r in rows]
 
 
 async def insert_event(
@@ -303,12 +338,14 @@ async def insert_event(
 ) -> dict:
     collected = parse_utc_datetime(collected_at)
     if collected is not None:
+        ts_str = collected.isoformat()
         cursor = await db.execute(
             "INSERT INTO events (user_id, event_type, device_id, note, add_at) "
             "VALUES (?, ?, ?, ?, ?) RETURNING *",
-            (user_id, event_type, device_id, note, collected.isoformat()),
+            (user_id, event_type, device_id, note, ts_str),
         )
     else:
+        ts_str = None
         cursor = await db.execute(
             "INSERT INTO events (user_id, event_type, device_id, note) "
             "VALUES (?, ?, ?, ?) RETURNING *",
@@ -318,19 +355,20 @@ async def insert_event(
     result = dict(row)
 
     if device_id and event_type in UNHANDLED_EVENT_TYPES:
-        # Recovery/online events must not paint a healthy disk as critical;
-        # only failure/warning-type events leave the unacknowledged marker.
-        # Scoped by user_id: device_id may come from a node payload, and a
-        # node must never be able to touch another user's device. Use the
-        # original collection time when the event was queued offline.
-        if collected is not None:
+        # Advance last_event_at monotonically so replayed older outbox events
+        # never overwrite a newer timestamp.
+        if ts_str is not None:
             await db.execute(
-                "UPDATE device SET last_event_at = ? WHERE id = ? AND user_id = ?",
-                (collected.isoformat(), device_id, user_id),
+                "UPDATE device SET last_event_at = ? "
+                "WHERE id = ? AND user_id = ? "
+                "AND (last_event_at IS NULL OR datetime(last_event_at) < datetime(?))",
+                (ts_str, device_id, user_id, ts_str),
             )
         else:
             await db.execute(
-                "UPDATE device SET last_event_at = datetime('now') WHERE id = ? AND user_id = ?",
+                "UPDATE device SET last_event_at = datetime('now') "
+                "WHERE id = ? AND user_id = ? "
+                "AND (last_event_at IS NULL OR datetime(last_event_at) < datetime('now'))",
                 (device_id, user_id),
             )
 
@@ -344,6 +382,8 @@ async def send_event_alerts(
     device_id: int | None = None,
     note: str | None = None,
     event_id: int | None = None,
+    *,
+    commit: bool = True,
 ) -> bool:
     """Deliver one event's alerts. Returns False only for a retryable failure."""
     alerts = await get_enabled_alerts_for_user(db, user_id)
@@ -370,43 +410,67 @@ async def send_event_alerts(
         body_parts.append(f"Summary: {note}")
     body = "\n".join(body_parts) if body_parts else label
 
-    apobj = _apprise_client()
+    deliverable: list[tuple[int, str, apprise.Apprise]] = []
     for n in alerts:
         url = await _build_apprise_url_async(n["alert_type"], n["alert_target"])
         if not url:
             logger.warning(
-                f"Skipping {n['alert_type']} alert id={n['id']}: "
-                "target is invalid or the required server configuration is missing"
+                "Skipping %s alert id=%s: target is invalid or the required server configuration is missing",
+                n["alert_type"],
+                n["id"],
             )
             continue
+        apobj = _apprise_client()
         try:
             # add() returns False for URLs Apprise cannot handle; None
             # (returned by some test doubles) means "accepted".
             if apobj.add(url) is False:
-                logger.warning(f"Skipping alert id={n['id']}: Apprise rejected target URL")
+                logger.warning("Skipping alert id=%s: Apprise rejected target URL", n["id"])
+                continue
         except Exception as e:
-            logger.warning(f"Skipping alert id={n['id']}: {e}")
+            logger.warning("Skipping alert id=%s: %s", n["id"], e)
+            continue
+        if len(apobj) > 0:
+            deliverable.append((n["id"], n["alert_type"], apobj))
 
-    if len(apobj) == 0:
+    if not deliverable:
         # No configured target is deliverable. Retrying cannot fix that, so
         # treat it as a permanent (non-retryable) outcome.
-        logger.warning(f"No deliverable alerts for event {event_type} (user {user_id})")
+        logger.warning("No deliverable alerts for event %s (user %s)", event_type, user_id)
         return True
-    try:
-        delivered = await asyncio.to_thread(apobj.notify, title=title, body=body)
-    except Exception as e:
-        logger.error(f"Failed to send alerts: {e}")
+
+    # Notify each target independently so a partial failure (one target down,
+    # another up) does not endlessly re-spam the working target on retries.
+    succeeded = 0
+    for alert_id, alert_type, apobj in deliverable:
+        try:
+            ok = await _notify_with_timeout(apobj, title=title, body=body)
+            if ok:
+                succeeded += 1
+            else:
+                logger.error(
+                    "Alert delivery failed for %s alert id=%s (event %s, user %s)",
+                    alert_type, alert_id, event_type, user_id,
+                )
+        except asyncio.TimeoutError:
+            logger.error(
+                "Alert delivery timed out for %s alert id=%s (event %s, user %s)",
+                alert_type, alert_id, event_type, user_id,
+            )
+        except Exception as e:
+            logger.error("Failed to send %s alert id=%s: %s", alert_type, alert_id, e)
+
+    if succeeded == 0:
         return False
-    if not delivered:
-        logger.error(f"Alert delivery failed for event {event_type} (user {user_id})")
-        return False
+
     if event_id:
         await db.execute(
             "UPDATE events SET alert_at = datetime('now') WHERE id = ?",
             (event_id,),
         )
-        await db.commit()
-    logger.info(f"Sent {len(apobj)} alert(s) for event {event_type}")
+        if commit:
+            await db.commit()
+    logger.info("Sent %d/%d alert(s) for event %s", succeeded, len(deliverable), event_type)
     return True
 
 
@@ -482,6 +546,7 @@ async def process_pending_event_alerts(
                 device_id=item["device_id"],
                 note=item["note"],
                 event_id=item["event_id"],
+                commit=False,
             )
         except Exception as exc:
             logger.exception("Alert delivery raised for event %s", item["event_id"])
@@ -537,7 +602,7 @@ async def send_test_alert(
     if row is None:
         return False
 
-    n = _format_alert(dict(row))
+    n = stringify_timestamps(dict(row), "add_at", "edit_at")
     url = await _build_apprise_url_async(n["alert_type"], n["alert_target"])
     if not url:
         return False
@@ -545,24 +610,27 @@ async def send_test_alert(
     apobj = _apprise_client()
     try:
         if apobj.add(url) is False:
-            logger.error(f"Test alert {alert_id}: Apprise rejected target URL")
+            logger.error("Test alert %s: Apprise rejected target URL", alert_id)
             return False
     except Exception as e:
-        logger.error(f"Test alert failed: {e}")
+        logger.error("Test alert failed: %s", e)
         return False
 
     try:
-        delivered = await asyncio.to_thread(
-            apobj.notify,
+        delivered = await _notify_with_timeout(
+            apobj,
             title="dSentry: Test Alert",
             body="This is a test alert from dSentry. If you see this, your alert method is configured correctly.",
         )
         if not delivered:
-            logger.error(f"Test alert {alert_id}: delivery failed")
+            logger.error("Test alert %s: delivery failed", alert_id)
             return False
         return True
+    except asyncio.TimeoutError:
+        logger.error("Test alert %s: timed out", alert_id)
+        return False
     except Exception as e:
-        logger.error(f"Test alert failed: {e}")
+        logger.error("Test alert failed: %s", e)
         return False
 
 
@@ -578,6 +646,19 @@ async def _build_apprise_url_async(alert_type: str, alert_target: str) -> str:
         return ""
 
 
+def _clamp_timeout(raw: str, default_max: int) -> str:
+    try:
+        val = float(raw)
+        if 0 < val <= default_max:
+            return raw
+    except (TypeError, ValueError):
+        pass
+    return str(default_max)
+
+
+_BLOCKED_APPRISE_PARAMS = {"redirect", "rto", "cto", "retry", "wait", "discovery"}
+
+
 def _build_apprise_url(alert_type: str, alert_target: str) -> str:
     try:
         target = _validate_alert_target(alert_type, alert_target)
@@ -591,26 +672,47 @@ def _build_apprise_url(alert_type: str, alert_target: str) -> str:
             return ""
 
         parsed = urlparse(smtp_url)
-        # Preserve every operator-supplied parameter and encode the recipient
-        # as a single value. Concatenating it raw would let an address such as
-        # `user@example.com&smtp=attacker` override the SMTP host.
-        params = parse_qs(parsed.query, keep_blank_values=True)
-        params["to"] = [target]
-        query = urlencode(params, doseq=True)
-        return urlunparse(parsed._replace(query=query))
+        # Preserve operator-supplied parameters while encoding the recipient
+        # safely and stripping any case-variant "to" parameter.
+        pairs = [
+            (k, v)
+            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
+            if k.lower() != "to"
+        ]
+        pairs.append(("to", target))
+        return urlunparse(parsed._replace(query=urlencode(pairs)))
 
-    if "://" in target:
-        # Force the per-URL redirect policy too. Apprise lets a URL override
-        # the asset default, so a stored target containing `redirect=yes`
-        # must not be able to re-enable redirects.
-        parsed = urlparse(target)
-        params = parse_qs(parsed.query, keep_blank_values=True)
-        params["redirect"] = ["no"]
-        query = urlencode(params, doseq=True)
-        return urlunparse(parsed._replace(query=query))
+    # Non-email targets are guaranteed to contain "://" after _validate_alert_target.
+    # Split on '?' directly rather than urlparse() so Apprise URLs whose path
+    # contains `#channel` / `#room` (Slack, Matrix) are not mangled into URL
+    # fragments before the query string.
+    base, _, query_str = target.partition("?")
+    rto = str(_DEFAULT_RTO_SECONDS)
+    cto = str(_DEFAULT_CTO_SECONDS)
+    filtered: list[tuple[str, str]] = []
+    for k, v in parse_qsl(query_str, keep_blank_values=True):
+        kl = k.lower()
+        if kl == "rto":
+            rto = _clamp_timeout(v, _DEFAULT_RTO_SECONDS)
+            continue
+        if kl == "cto":
+            cto = _clamp_timeout(v, _DEFAULT_CTO_SECONDS)
+            continue
+        if kl in _BLOCKED_APPRISE_PARAMS:
+            continue
+        filtered.append((k, v))
 
-    return target
-
-
-def _format_alert(row: dict) -> dict:
-    return stringify_timestamps(row, "add_at", "edit_at")
+    # Enforce security & resource bounds in canonical lowercase (Apprise parses
+    # query params case-insensitively, so stripping all case variants above
+    # prevents REDIRECT=yes / rto=999 / retry=50 bypasses).
+    filtered.extend([
+        ("redirect", "no"),
+        ("rto", rto),
+        ("cto", cto),
+        ("retry", "0"),
+    ])
+    if alert_type == "matrix" and not settings.alert_allow_private_targets:
+        # Disable Matrix .well-known discovery when private targets are blocked
+        # so an external homeserver cannot redirect requests to private IPs.
+        filtered.append(("discovery", "no"))
+    return f"{base}?{urlencode(filtered)}"

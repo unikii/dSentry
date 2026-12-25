@@ -29,9 +29,13 @@ from app.main import app  # noqa: E402
 async def client():
     await init_sqlite()
 
+    from app.routes.alerts import _test_alert_limiter
     from app.routes.sessions import _login_ip_limiter, _login_limiter
+    from app.routes.users import _pw_change_limiter
     _login_limiter._failures.clear()
     _login_ip_limiter._failures.clear()
+    _test_alert_limiter._failures.clear()
+    _pw_change_limiter._failures.clear()
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

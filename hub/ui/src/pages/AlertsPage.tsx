@@ -30,8 +30,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEnvs } from "@/context/use-envs";
-import { useLanguage } from "@/context/use-lang";
+import { useEnvs } from "@/context/envs-context";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { unwrap } from "@/lib/api";
 import { MAX_ENABLED_ALERTS, ALERT_TYPES, ALERT_TYPE_KEYS } from "@/lib/constants";
@@ -76,7 +76,18 @@ export function AlertsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AlertResponse | null>(null);
-  const [busyId, setBusyId] = useState<number | null>(null);
+  const [busyActions, setBusyActions] = useState<Record<number, "toggle" | "test" | "delete">>({});
+
+  const setRowBusy = (id: number, action: "toggle" | "test" | "delete" | null) => {
+    setBusyActions((prev) => {
+      if (action === null) {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      }
+      return { ...prev, [id]: action };
+    });
+  };
 
   // add form
   const [type, setType] = useState("email");
@@ -122,40 +133,41 @@ export function AlertsPage() {
   };
 
   const toggle = async (n: AlertResponse, enabled: boolean) => {
-    setBusyId(n.id);
+    setRowBusy(n.id, "toggle");
     try {
       const updated = await unwrap(updateAlert({ path: { alert_id: n.id }, body: { enabled } }));
       setItems((prev) => prev?.map((x) => (x.id === n.id ? updated : x)) ?? prev);
     } catch (e) {
       toastError(e, t("alerts.failedUpdate"));
     } finally {
-      setBusyId(null);
+      setRowBusy(n.id, null);
     }
   };
 
   const sendTest = async (n: AlertResponse) => {
-    setBusyId(n.id);
+    setRowBusy(n.id, "test");
     try {
       await unwrap(testAlert({ path: { alert_id: n.id } }));
       toastOk(t("alerts.testSent", { label: ALERT_TYPES[n.alert_type]?.label ?? n.alert_type }));
     } catch (e) {
       toastError(e, t("alerts.failedTest"));
     } finally {
-      setBusyId(null);
+      setRowBusy(n.id, null);
     }
   };
 
   const doDelete = async () => {
     if (!deleteTarget) return;
-    setBusyId(deleteTarget.id);
+    const targetId = deleteTarget.id;
+    setRowBusy(targetId, "delete");
     try {
-      await unwrap(deleteAlert({ path: { alert_id: deleteTarget.id } }));
-      setItems((prev) => prev?.filter((x) => x.id !== deleteTarget.id) ?? prev);
+      await unwrap(deleteAlert({ path: { alert_id: targetId } }));
+      setItems((prev) => prev?.filter((x) => x.id !== targetId) ?? prev);
       setDeleteTarget(null);
     } catch (e) {
       toastError(e, t("alerts.failedDelete"));
     } finally {
-      setBusyId(null);
+      setRowBusy(targetId, null);
     }
   };
 
@@ -214,9 +226,19 @@ export function AlertsPage() {
             const isEmail = n.alert_type === "email";
             const emailBlocked = isEmail && !envs?.smtp_enabled && !n.enabled;
             const atLimit = !n.enabled && enabledCount >= MAX_ENABLED_ALERTS;
-            const toggleDisabled = busyId === n.id || emailBlocked || atLimit;
+            const rowBusy = busyActions[n.id];
+            const isRowBusy = rowBusy !== undefined;
+            const toggleDisabled = isRowBusy || emailBlocked || atLimit;
             const Icon = ALERT_ICONS[n.alert_type] ?? Mail;
             const tone = ALERT_TONES[n.alert_type] ?? "border-border/70 bg-secondary/60 text-muted-foreground";
+            const switchControl = (
+              <Switch
+                checked={n.enabled}
+                disabled={toggleDisabled}
+                onCheckedChange={(v) => void toggle(n, v)}
+                aria-label={n.enabled ? t("alerts.disable") : t("alerts.enable")}
+              />
+            );
 
             return (
               <div
@@ -267,11 +289,11 @@ export function AlertsPage() {
                         variant="outline"
                         size="icon-sm"
                         aria-label={t("alerts.testAria")}
-                        disabled={busyId === n.id}
+                        disabled={isRowBusy}
                         onClick={() => void sendTest(n)}
-                        className="opacity-100 transition-opacity sm:opacity-60 sm:group-hover:opacity-100"
+                        className="opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-60 sm:group-hover:opacity-100"
                       >
-                        {busyId === n.id ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                        {rowBusy === "test" ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>{t("alerts.testTip")}</TooltipContent>
@@ -283,8 +305,8 @@ export function AlertsPage() {
                         variant="outline"
                         size="icon-sm"
                         aria-label={t("alerts.deleteAria")}
-                        className="hover:text-destructive opacity-100 transition-opacity sm:opacity-60 sm:group-hover:opacity-100"
-                        disabled={busyId === n.id}
+                        className="hover:text-destructive opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-60 sm:group-hover:opacity-100"
+                        disabled={isRowBusy}
                         onClick={() => setDeleteTarget(n)}
                       >
                         <Trash2 className="size-4" />
@@ -295,23 +317,18 @@ export function AlertsPage() {
 
                   <span className="bg-border/60 mx-1 hidden h-6 w-px sm:block" aria-hidden />
 
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span>
-                        <Switch
-                          checked={n.enabled}
-                          disabled={toggleDisabled}
-                          onCheckedChange={(v) => void toggle(n, v)}
-                          aria-label={n.enabled ? t("alerts.disable") : t("alerts.enable")}
-                        />
-                      </span>
-                    </TooltipTrigger>
-                    {emailBlocked ? (
-                      <TooltipContent>{t("alerts.smtpTip")}</TooltipContent>
-                    ) : atLimit ? (
-                      <TooltipContent>{t("alerts.limitTip", { max: MAX_ENABLED_ALERTS })}</TooltipContent>
-                    ) : null}
-                  </Tooltip>
+                  {emailBlocked || atLimit ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span>{switchControl}</span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {emailBlocked ? t("alerts.smtpTip") : t("alerts.limitTip", { max: MAX_ENABLED_ALERTS })}
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    switchControl
+                  )}
                 </div>
               </div>
             );
@@ -320,7 +337,17 @@ export function AlertsPage() {
       )}
 
       {/* add dialog */}
-      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+      <Dialog
+        open={addOpen}
+        onOpenChange={(open) => {
+          setAddOpen(open);
+          if (!open) {
+            setType("email");
+            setName("");
+            setTarget("");
+          }
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("alerts.addTitle")}</DialogTitle>
@@ -390,13 +417,13 @@ export function AlertsPage() {
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              disabled={busyId === deleteTarget?.id}
+              disabled={deleteTarget ? busyActions[deleteTarget.id] !== undefined : false}
               onClick={(e) => {
                 e.preventDefault();
                 void doDelete();
               }}
             >
-              {busyId === deleteTarget?.id ? <Loader2 className="size-4 animate-spin" /> : null}
+              {deleteTarget && busyActions[deleteTarget.id] === "delete" ? <Loader2 className="size-4 animate-spin" /> : null}
               {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>

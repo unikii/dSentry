@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, useContext } from "react";
 
 export type NavSide = "left" | "right";
 
@@ -10,8 +10,12 @@ export interface PrefsContextValue {
 }
 
 export const PrefsContext = createContext<PrefsContextValue>({
-  navSide: "right",
+  navSide: "left",
   navSlim: false,
   setNavSide: () => {},
   setNavSlim: () => {},
 });
+
+export function usePrefs() {
+  return useContext(PrefsContext);
+}

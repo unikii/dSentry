@@ -60,18 +60,6 @@ func ComputeSmartStatus(output *SmartctlOutput) int {
 	return 1
 }
 
-func MetricsToMap(m *DeviceMetrics) (map[string]interface{}, error) {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return nil, fmt.Errorf("marshal metrics: %w", err)
-	}
-	var result map[string]interface{}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, fmt.Errorf("unmarshal metrics to map: %w", err)
-	}
-	return result, nil
-}
-
 func CompressRawOutput(rawJSON []byte, rawPlain []byte) ([]byte, error) {
 	raw := map[string]string{
 		"json": string(rawJSON),

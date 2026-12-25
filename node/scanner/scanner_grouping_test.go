@@ -20,22 +20,24 @@ func deviceTypeSet(devices []ScannedDevice) map[string]string {
 }
 
 func TestGroupScannedDevicesIgnoreOverride(t *testing.T) {
+	p := DevicePrefix()
 	result := scanResult(
-		ScanDevice{Name: "/dev/sda", Type: "sat"},
-		ScanDevice{Name: "/dev/sdb", Type: "sat"},
+		ScanDevice{Name: p + "sda", Type: "sat"},
+		ScanDevice{Name: p + "sdb", Type: "sat"},
 	)
-	overrides := []config.DeviceOverride{{Device: "/dev/sdb", Ignore: true}}
+	overrides := []config.DeviceOverride{{Device: p + "sdb", Ignore: true}}
 
 	got := groupScannedDevices(result, overrides)
 	if len(got) != 1 || got[0].DeviceName != "sda" {
-		t.Fatalf("got %+v, want only /dev/sda", got)
+		t.Fatalf("got %+v, want only %ssda", got, p)
 	}
 }
 
 func TestGroupScannedDevicesTypeOverrideReplacesEntry(t *testing.T) {
-	result := scanResult(ScanDevice{Name: "/dev/bus/0", Type: "sat"})
+	p := DevicePrefix()
+	result := scanResult(ScanDevice{Name: p + "bus/0", Type: "sat"})
 	overrides := []config.DeviceOverride{{
-		Device: "/dev/bus/0",
+		Device: p + "bus/0",
 		Type:   []string{"megaraid,14", "megaraid,15"},
 	}}
 
@@ -58,8 +60,9 @@ func TestGroupScannedDevicesTypeOverrideReplacesEntry(t *testing.T) {
 func TestGroupScannedDevicesOverrideAddsMissingDeviceWithDefaultType(t *testing.T) {
 	// The scan missed the drive entirely; an override without a type brings
 	// it in with the conservative default "ata".
-	result := scanResult(ScanDevice{Name: "/dev/sda", Type: "sat"})
-	overrides := []config.DeviceOverride{{Device: "/dev/sdz"}}
+	p := DevicePrefix()
+	result := scanResult(ScanDevice{Name: p + "sda", Type: "sat"})
+	overrides := []config.DeviceOverride{{Device: p + "sdz"}}
 
 	got := groupScannedDevices(result, overrides)
 	set := deviceTypeSet(got)
@@ -69,8 +72,9 @@ func TestGroupScannedDevicesOverrideAddsMissingDeviceWithDefaultType(t *testing.
 }
 
 func TestGroupScannedDevicesOverrideMatchingIsCaseInsensitive(t *testing.T) {
-	result := scanResult(ScanDevice{Name: "/dev/sda", Type: "sat"})
-	overrides := []config.DeviceOverride{{Device: "/dev/SDA", Ignore: true}}
+	p := DevicePrefix()
+	result := scanResult(ScanDevice{Name: p + "sda", Type: "sat"})
+	overrides := []config.DeviceOverride{{Device: p + "SDA", Ignore: true}}
 
 	if got := groupScannedDevices(result, overrides); len(got) != 0 {
 		t.Fatalf("got %+v, want the uppercase override to match the scanned device", got)
@@ -78,9 +82,10 @@ func TestGroupScannedDevicesOverrideMatchingIsCaseInsensitive(t *testing.T) {
 }
 
 func TestGroupScannedDevicesEmptyOverridesKeepsScan(t *testing.T) {
+	p := DevicePrefix()
 	result := scanResult(
-		ScanDevice{Name: "/dev/nvme0", Type: "nvme"},
-		ScanDevice{Name: "/dev/sda", Type: "sat"},
+		ScanDevice{Name: p + "nvme0", Type: "nvme"},
+		ScanDevice{Name: p + "sda", Type: "sat"},
 	)
 
 	got := groupScannedDevices(result, nil)
@@ -90,5 +95,16 @@ func TestGroupScannedDevicesEmptyOverridesKeepsScan(t *testing.T) {
 	set := deviceTypeSet(got)
 	if set["nvme0"] != "nvme" || set["sda"] != "sat" {
 		t.Fatalf("device types = %v, want scanned types preserved", set)
+	}
+}
+
+func TestGroupScannedDevicesPreservesOverrideCase(t *testing.T) {
+	overridePath := DevicePrefix() + "disk/by-id/Disk-Alpha"
+	got := groupScannedDevices(scanResult(), []config.DeviceOverride{{
+		Device: overridePath,
+		Type:   []string{"sat"},
+	}})
+	if len(got) != 1 || got[0].DeviceName != "disk/by-id/Disk-Alpha" {
+		t.Fatalf("got %+v, want case preserved in DeviceName", got)
 	}
 }

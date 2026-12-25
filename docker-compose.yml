@@ -45,9 +45,10 @@ services:
       VICTORIAMETRICS_URL: http://victoriametrics:8428
       VICTORIAMETRICS_USERNAME: ${VICTORIAMETRICS_USERNAME:-}
       VICTORIAMETRICS_PASSWORD: ${VICTORIAMETRICS_PASSWORD:-}
+      VICTORIAMETRICS_TIMEOUT_SECONDS: ${VICTORIAMETRICS_TIMEOUT_SECONDS:-30}
       VICTORIAMETRICS_RETENTION: ${VICTORIAMETRICS_RETENTION:-12}
       JWT_SECRET: ${JWT_SECRET:-}
-      JWT_ALGORITHM: HS256
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-1440}
       GLOBAL_NODE_PER_USER: ${GLOBAL_NODE_PER_USER:-20}
       GLOBAL_DEVICE_PER_NODE: ${GLOBAL_DEVICE_PER_NODE:-99}
@@ -72,6 +73,11 @@ services:
     depends_on:
       victoriametrics:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
@@ -88,6 +94,7 @@ services:
         VITE_GITHUB_REPO: ${VITE_GITHUB_REPO:-unikii/dsentry}
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${UI_PORT:-3000}:80"

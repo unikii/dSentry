@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatNumber, formatRelative, formatSiBytes, parseUTC } from "./format";
+import {
+  formatBytes,
+  formatNumber,
+  formatRelative,
+  formatSiBytes,
+  formatSpeed,
+  isNodeOffline,
+  nodeOfflineMinutes,
+  parseUTC,
+} from "./format";
 
 describe("parseUTC", () => {
   it("treats SQLite 'YYYY-MM-DD HH:MM:SS' as UTC, not local time", () => {
@@ -23,6 +32,7 @@ describe("parseUTC", () => {
 describe("formatBytes", () => {
   it("formats binary units", () => {
     expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(0.5)).toBe("1 B");
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1024)).toBe("1 KiB");
     expect(formatBytes(500107862016)).toBe("466 GiB");
@@ -31,17 +41,45 @@ describe("formatBytes", () => {
 
   it("handles negatives and junk", () => {
     expect(formatBytes(-1024)).toBe("-1 KiB");
+    expect(formatBytes(-200 * 1024)).toBe("-200 KiB");
     expect(formatBytes(null)).toBe("—");
     expect(formatBytes(undefined)).toBe("—");
     expect(formatBytes(Number.NaN)).toBe("—");
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe("—");
   });
 });
 
 describe("formatSiBytes", () => {
   it("formats SI (1000-based) units", () => {
+    expect(formatSiBytes(0.5)).toBe("1 B");
     expect(formatSiBytes(1000)).toBe("1 KB");
     expect(formatSiBytes(1_000_000_000)).toBe("1 GB");
     expect(formatSiBytes(2 * 1000 ** 4)).toBe("2 TB");
+  });
+});
+
+describe("formatSpeed", () => {
+  it("formats bytes per second and guards non-finite inputs", () => {
+    expect(formatSpeed(2048)).toBe("2 KiB/s");
+    expect(formatSpeed(null)).toBe("—");
+    expect(formatSpeed(Number.NaN)).toBe("—");
+    expect(formatSpeed(Number.POSITIVE_INFINITY)).toBe("—");
+  });
+});
+
+describe("isNodeOffline", () => {
+  it("uses 30+5 min default threshold when push interval is not yet loaded", () => {
+    expect(nodeOfflineMinutes(undefined)).toBe(35);
+    const now = Date.parse("2026-01-15T12:00:00Z");
+    expect(isNodeOffline("2026-01-15 11:30:00", undefined, now)).toBe(false);
+    expect(isNodeOffline("2026-01-15 11:20:00", undefined, now)).toBe(true);
+    expect(isNodeOffline(null, 5, now)).toBe(true);
+  });
+
+  it("respects custom push intervals", () => {
+    const now = Date.parse("2026-01-15T12:00:00Z");
+    expect(isNodeOffline("2026-01-15 11:51:00", 5, now)).toBe(false);
+    expect(isNodeOffline("2026-01-15 11:49:00", 5, now)).toBe(true);
   });
 });
 
@@ -69,5 +107,6 @@ describe("formatNumber", () => {
   it("uses locale grouping and em-dashes for junk", () => {
     expect(formatNumber(1234567)).toBe((1234567).toLocaleString());
     expect(formatNumber(null)).toBe("—");
+    expect(formatNumber(Number.POSITIVE_INFINITY)).toBe("—");
   });
 });

@@ -1,10 +1,11 @@
+import { useState } from "react";
 import { Archive, ArchiveRestore, CalendarDays, Server } from "lucide-react";
 import { archiveDevice, unarchiveDevice, type DeviceResponse } from "@/client";
 import { SmartBadge } from "@/components/SmartBadge";
 import { TagEditor } from "@/components/TagEditor";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { unwrap } from "@/lib/api";
 import { saveDeviceTags } from "@/lib/device-tags";
 import { deviceTypeMeta } from "@/lib/constants";
@@ -49,6 +50,7 @@ function DataField({
 
 export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: DeviceCardProps) {
   const { t } = useLanguage();
+  const [archiving, setArchiving] = useState(false);
   const meta = deviceTypeMeta(device.device_type);
   const hasEvent = !!device.last_event_at;
 
@@ -57,6 +59,8 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
   };
 
   const toggleArchive = async () => {
+    if (archiving) return;
+    setArchiving(true);
     try {
       if (device.archived) {
         await unwrap(unarchiveDevice({ path: { device_id: device.id } }));
@@ -66,6 +70,8 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
       onArchived(device.id);
     } catch (e) {
       toastError(e, t("device.archiveFailed"));
+    } finally {
+      setArchiving(false);
     }
   };
 
@@ -75,9 +81,10 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
       tabIndex={0}
       onClick={() => onOpen(device)}
       onKeyDown={(e) => {
-        if (e.key !== "Enter") return;
+        if (e.key !== "Enter" && e.key !== " ") return;
         const el = e.target as HTMLElement | null;
         if (el && el !== e.currentTarget && el.closest?.("input, textarea, select, button, a")) return;
+        if (e.key === " ") e.preventDefault();
         onOpen(device);
       }}
       className={cn(
@@ -105,7 +112,7 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
               {device.model_name}
             </p>
             <div className="text-muted-foreground mt-1 flex min-w-0 items-center gap-1.5 text-[11px]">
-              <span className="truncate">{device.vendor_guess || device.vendor || t("device.unknownVendor")}</span>
+              <span className="truncate">{device.vendor || device.vendor_guess || t("device.unknownVendor")}</span>
               <span className="bg-border size-0.5 shrink-0 rounded-full" />
               <span className="shrink-0 font-mono text-[10px] tracking-[0.12em] uppercase">{meta.label}</span>
             </div>
@@ -116,8 +123,9 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchived }: 
               <Button
                 variant="ghost"
                 size="icon-sm"
+                disabled={archiving}
                 aria-label={device.archived ? t("device.unarchive") : t("device.archive")}
-                className="text-muted-foreground/60 hover:text-foreground -mt-1 -mr-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+                className="text-muted-foreground/60 hover:text-foreground -mt-1 -mr-1 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                 onClick={(e) => {
                   e.stopPropagation();
                   void toggleArchive();

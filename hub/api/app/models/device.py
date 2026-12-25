@@ -6,9 +6,6 @@ from app.constants import MAX_TAGS
 from app.models.common import TagStr
 
 
-DeviceExtUnion = dict[str, Any] | None
-
-
 class DeviceResponse(BaseModel):
     id: int
     user_id: int
@@ -17,7 +14,7 @@ class DeviceResponse(BaseModel):
     device_name: str | None
     device_type: str
     using_protocol: str | None
-    device_ext: DeviceExtUnion
+    device_ext: dict[str, Any] | None
     smart_available: bool | None
     smart_enabled: bool | None
     smart_status: int | None
@@ -32,6 +29,16 @@ class DeviceResponse(BaseModel):
     vendor_guess: str | None
     archived: bool = False
     reg_at: str
+
+
+class DeviceSpeedPayload(BaseModel):
+    avg_write_speed_bytes: int | None = None
+    avg_read_speed_bytes: int | None = None
+
+
+class DeviceMetricsPayload(BaseModel):
+    items: list[dict[str, Any]]
+    speed: DeviceSpeedPayload | None = None
 
 
 class RawListItem(BaseModel):

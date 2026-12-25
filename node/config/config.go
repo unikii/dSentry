@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,17 +56,23 @@ func DefaultConfig() Config {
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return &cfg, nil
-	}
-
 	data, err := os.ReadFile(path)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return &cfg, nil
+		}
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
 
-	if err := toml.Unmarshal(data, &cfg); err != nil {
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
 		return nil, fmt.Errorf("parsing config file: %w", err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		log.Printf("Warning: unknown config key(s) in %s: %v", path, undecoded)
+	}
+	if strings.TrimSpace(cfg.Commands.SmartctlBin) == "" {
+		cfg.Commands.SmartctlBin = "smartctl"
 	}
 
 	return &cfg, nil
@@ -73,7 +80,7 @@ func Load(path string) (*Config, error) {
 
 func (c *Config) GetCommandMetricsSmartArgs(deviceName string) string {
 	for _, dev := range c.Devices {
-		if dev.Device == deviceName && dev.Commands.MetricsSmartArgs != "" {
+		if strings.EqualFold(dev.Device, deviceName) && dev.Commands.MetricsSmartArgs != "" {
 			return dev.Commands.MetricsSmartArgs
 		}
 	}
@@ -83,6 +90,8 @@ func (c *Config) GetCommandMetricsSmartArgs(deviceName string) string {
 func GenerateDefault(path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("checking config file: %w", err)
 	}
 
 	cfg := DefaultConfig()
@@ -95,10 +104,13 @@ func GenerateDefault(path string) error {
 	if err != nil {
 		return fmt.Errorf("creating config file: %w", err)
 	}
-	defer f.Close()
 
 	encoder := toml.NewEncoder(f)
-	return encoder.Encode(cfg)
+	if err := encoder.Encode(cfg); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 type StateManager struct {
@@ -148,33 +160,33 @@ func (s *StateManager) Save(state *types.NodeState) error {
 		return err
 	}
 
-	tmpPath := s.path + ".tmp"
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	f, err := os.CreateTemp(dir, ".dsnode.json.*.tmp")
 	if err != nil {
 		return fmt.Errorf("creating temp file: %w", err)
 	}
+	tmpPath := f.Name()
 	if err := f.Chmod(0600); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("setting temp file permissions: %w", err)
 	}
 	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("writing temp file: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("syncing temp file: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("closing temp file: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, s.path); err != nil {
-		os.Remove(tmpPath)
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("renaming temp file: %w", err)
 	}
 

@@ -5,8 +5,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { dedupeRequest, unwrap } from "@/lib/api";
 import { toastError } from "@/lib/toast";
 import { DeviceDetailView } from "@/components/device/DeviceDetailView";
-import { useEnvs } from "@/context/use-envs";
-import { useLanguage } from "@/context/use-lang";
+import { useEnvs } from "@/context/envs-context";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 
 type DetailLocationState = { from?: string; nodeName?: string; nodeId?: number };
@@ -57,7 +57,7 @@ export function DeviceDetailPage() {
   }, [deviceId]);
 
   const from = detailState?.from;
-  const goBack = () => (from ? navigate(-1) : navigate("/devices", { replace: true }));
+  const goBack = () => (from ? navigate(from) : navigate("/devices", { replace: true }));
 
   if (loading) {
     return (

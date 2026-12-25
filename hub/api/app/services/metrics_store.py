@@ -1,6 +1,8 @@
 """VictoriaMetrics storage/query helpers for device metrics."""
 
+import asyncio
 import logging
+import math
 import re
 import time as _time
 from datetime import datetime, timezone
@@ -17,20 +19,27 @@ from app.metrics import (
     vm_query_range,
 )
 from app.services.device import _metric_meta, _metrics_to_line_protocol, get_device
+from app.utils import parse_utc_datetime
 
 logger = logging.getLogger("dsentry.metrics_store")
 
 _SAFE_VALUE_RE = re.compile(r'^[a-zA-Z0-9_\-:\.\+\s]+$')
+
+# Reject node-supplied timestamps before 2000-01-01 or > 5 minutes in the future.
+_MIN_METRIC_TS = 946684800
+_MAX_FUTURE_SKEW_S = 300
+
 
 def _entry_timestamp(metrics: dict[str, Any], default_ts: int) -> int:
     """Point time from the node, so queued (outbox) pushes replay history
     with their original collection time instead of the flush time."""
     raw = metrics.get("TimestampUTC")
     if isinstance(raw, str):
-        try:
-            return int(datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp())
-        except ValueError:
-            pass
+        parsed = parse_utc_datetime(raw)
+        if parsed is not None:
+            ts = int(parsed.timestamp())
+            if _MIN_METRIC_TS <= ts <= default_ts + _MAX_FUTURE_SKEW_S:
+                return ts
     return default_ts
 
 
@@ -45,18 +54,21 @@ async def resolve_push_metrics(
     the returned lines to VictoriaMetrics after committing, so the network call
     never holds the SQLite write lock.
     """
-    hashes = [
-        m.get("DeviceHash") or m.get("device_hash") or ""
-        for m in metrics_list
-    ]
-    if not any(hashes):
+    unique_hashes = list(
+        dict.fromkeys(
+            h
+            for m in metrics_list
+            if (h := m.get("DeviceHash") or m.get("device_hash") or "")
+        )
+    )
+    if not unique_hashes:
         return [], []
 
-    placeholders = ", ".join("?" for _ in hashes)
+    placeholders = ", ".join("?" for _ in unique_hashes)
     cursor = await db.execute(
         f"SELECT id, device_hash FROM device "
         f"WHERE device_hash IN ({placeholders}) AND user_id = ? AND archived = 0",
-        (*hashes, user_id),
+        (*unique_hashes, user_id),
     )
     rows = await cursor.fetchall()
     hash_to_id = {r["device_hash"]: r["id"] for r in rows}
@@ -71,7 +83,7 @@ async def resolve_push_metrics(
         if device_id is None:
             continue
         pushed_device_ids.append(device_id)
-        line = _metrics_to_line_protocol(device_id, user_id, m, ts_s=_entry_timestamp(m, ts_s))
+        line = _metrics_to_line_protocol(device_id, m, ts_s=_entry_timestamp(m, ts_s))
         if line:
             line_buf.append(line)
 
@@ -111,7 +123,7 @@ def _pair_value(pair: Any) -> float | None:
         value = float(pair[1])
     except (IndexError, TypeError, ValueError):
         return None
-    if value != value or value in (float("inf"), float("-inf")):
+    if not math.isfinite(value):
         return None
     return value
 
@@ -126,13 +138,8 @@ def _coerce_metric_value(metric: str, value: float) -> int | float:
 def _parse_query_time(value: str | None) -> float | None:
     if not value:
         return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (TypeError, ValueError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.timestamp()
+    parsed = parse_utc_datetime(value)
+    return parsed.timestamp() if parsed is not None else None
 
 
 async def _latest_metrics_row(
@@ -171,13 +178,13 @@ async def _latest_metrics_row(
         name = series.get("metric", {}).get("__name__", "")
         if not name.startswith(_METRIC_PREFIX):
             continue
-        metric = name[len(_METRIC_PREFIX):]
-        if _metric_meta(metric) is None:
+        field_name = name[len(_METRIC_PREFIX):]
+        if _metric_meta(field_name) is None:
             continue
         value = _pair_value(series.get("value", []))
         if value is None:
             continue
-        row[metric] = _coerce_metric_value(metric, value)
+        row[field_name] = _coerce_metric_value(field_name, value)
         stamp = stamp_by_name.get(name)
         if stamp is not None:
             newest = max(newest, stamp)
@@ -198,12 +205,16 @@ _AGG_WINDOWS: dict[str, tuple[int, str, int]] = {
 }
 
 _USAGE_WINDOWS: dict[str, tuple[int, str, int]] = {
-    "hour": (24 * 3600, "1h", 3600),
-    "day": (30 * 86400, "1d", 86400),
-    "week": (52 * 7 * 86400, "1w", 7 * 86400),
-    "month": (365 * 86400, "30d", 30 * 86400),
+    **_AGG_WINDOWS,
     "year": (3650 * 86400, "365d", 365 * 86400),
 }
+
+
+def _step_aligned_range(lookback: int, step_seconds: int) -> tuple[float, float]:
+    """End the range on a step boundary so query_range does not stop short."""
+    end = _time.time()
+    steps = max(1, (lookback + step_seconds - 1) // step_seconds)
+    return end - steps * step_seconds, end
 
 
 async def _history_metrics_rows(
@@ -223,11 +234,7 @@ async def _history_metrics_rows(
         "sum": "sum_over_time",
     }.get(aggregate, "avg_over_time")
 
-    # End the range on a step boundary. Otherwise query_range stops one step
-    # short when the lookback is not an exact multiple of the step (30d/365d).
-    end = _time.time()
-    steps = max(1, (lookback + step_seconds - 1) // step_seconds)
-    start = end - steps * step_seconds
+    start, end = _step_aligned_range(lookback, step_seconds)
     query = f"{function}({_selector(device_id, metric)}[{step}])"
     series = await vm_query_range(query, start, end, step)
 
@@ -259,6 +266,7 @@ async def _raw_metrics_rows(
 
     series = await vm_export(_selector(device_id, metric), start=start_ts, end=end_ts)
     rows_by_ts: dict[int, dict] = {}
+    truncated = False
     for item in series:
         name = item.get("metric", {}).get("__name__", "")
         if not name.startswith(_METRIC_PREFIX):
@@ -274,12 +282,16 @@ async def _raw_metrics_rows(
                 numeric_value = float(value)
             except (TypeError, ValueError):
                 continue
+            if not math.isfinite(numeric_value):
+                continue
             if len(rows_by_ts) >= MAX_METRIC_EXPORT_POINTS and timestamp_ms not in rows_by_ts:
-                logger.warning(
-                    "Raw metric export truncated at %d points for device %s",
-                    MAX_METRIC_EXPORT_POINTS,
-                    device_id,
-                )
+                if not truncated:
+                    logger.warning(
+                        "Raw metric export truncated at %d points for device %s",
+                        MAX_METRIC_EXPORT_POINTS,
+                        device_id,
+                    )
+                    truncated = True
                 break
             row = rows_by_ts.setdefault(
                 timestamp_ms,
@@ -315,17 +327,21 @@ async def _speed_metrics(
     if seconds <= 0:
         return {}
 
-    result: dict[str, int] = {}
-    for metric, key in (
+    pairs = (
         ("total_bytes_written", "avg_write_speed_bytes"),
         ("total_bytes_read", "avg_read_speed_bytes"),
-    ):
-        selector = _selector(device_id, metric)
-        query = (
-            f"max_over_time({selector}[{seconds}s]) - "
-            f"min_over_time({selector}[{seconds}s])"
+    )
+    queries = [
+        (
+            f"max_over_time({_selector(device_id, metric)}[{seconds}s]) - "
+            f"min_over_time({_selector(device_id, metric)}[{seconds}s])"
         )
-        series = await vm_query(query, at=at)
+        for metric, _ in pairs
+    ]
+    responses = await asyncio.gather(*(vm_query(q, at=at) for q in queries))
+
+    result: dict[str, int] = {}
+    for (_, key), series in zip(pairs, responses):
         if not series:
             continue
         value = _pair_value(series[0].get("value", []))
@@ -336,17 +352,21 @@ async def _speed_metrics(
 
 async def _io_usage_rows(device_id: int, period: str) -> list[dict]:
     lookback, step, step_seconds = _USAGE_WINDOWS.get(period, _USAGE_WINDOWS["day"])
-    end = _time.time()
-    steps = max(1, (lookback + step_seconds - 1) // step_seconds)
-    start = end - steps * step_seconds
+    start, end = _step_aligned_range(lookback, step_seconds)
 
-    rows_by_ts: dict[int, dict] = {}
-    for metric, key in (
+    pairs = (
         ("total_bytes_written", "data_written"),
         ("total_bytes_read", "data_read"),
-    ):
-        query = f"increase({_selector(device_id, metric)}[{step}])"
-        series = await vm_query_range(query, start, end, step)
+    )
+    responses = await asyncio.gather(
+        *(
+            vm_query_range(f"increase({_selector(device_id, metric)}[{step}])", start, end, step)
+            for metric, _ in pairs
+        )
+    )
+
+    rows_by_ts: dict[int, dict] = {}
+    for (_, key), series in zip(pairs, responses):
         for item in series:
             for pair in item.get("values", []):
                 value = _pair_value(pair)
@@ -384,76 +404,54 @@ async def get_device_metrics(
         start = None
     if end and not _SAFE_VALUE_RE.match(end):
         end = None
-    start_dt = end_dt = None
-    if start:
-        try:
-            start_dt = datetime.fromisoformat(start.replace("Z", "+00:00"))
-        except (ValueError, TypeError):
-            start = None
-    if end:
-        try:
-            end_dt = datetime.fromisoformat(end.replace("Z", "+00:00"))
-        except (ValueError, TypeError):
-            end = None
-    if start_dt is not None and start_dt.tzinfo is None:
-        start_dt = start_dt.replace(tzinfo=timezone.utc)
-    if end_dt is not None and end_dt.tzinfo is None:
-        end_dt = end_dt.replace(tzinfo=timezone.utc)
-    if start_dt and end_dt and end_dt > start_dt:
-        max_range = MAX_METRIC_EXPORT_DAYS * 24 * 3600
-        if (end_dt - start_dt).total_seconds() > max_range:
+    start_dt = parse_utc_datetime(start) if start else None
+    if start and start_dt is None:
+        start = None
+    end_dt = parse_utc_datetime(end) if end else None
+    if end and end_dt is None:
+        end = None
+
+    max_range = MAX_METRIC_EXPORT_DAYS * 24 * 3600
+    if start_dt is not None:
+        effective_end = end_dt if end_dt is not None else datetime.now(timezone.utc)
+        if effective_end > start_dt and (effective_end - start_dt).total_seconds() > max_range:
             raise ValueError(
                 f"Requested range exceeds the maximum of {MAX_METRIC_EXPORT_DAYS} days"
             )
+
     if metric and not _SAFE_VALUE_RE.match(metric):
         metric = None
     if metric and metric not in {"io_usage", "speed"} and _metric_meta(metric) is None:
         metric = None
 
-    if period == "latest":
-        if metric in {"io_usage", "speed"}:
-            metric = None
-        try:
+    try:
+        if period == "latest":
+            if metric in {"io_usage", "speed"}:
+                metric = None
             row = await _latest_metrics_row(device_id, metric)
             return {"items": [row] if row is not None else [], "speed": None}
-        except MetricsQueryError:
-            logger.exception("VictoriaMetrics latest metrics query failed")
-            raise
 
-    # Return counter deltas rather than the lifetime totals used by the
-    # regular metric history query.
-    if metric == "io_usage":
-        try:
+        # Return counter deltas rather than the lifetime totals used by the
+        # regular metric history query.
+        if metric == "io_usage":
             results = await _io_usage_rows(device_id, period)
             return {"items": results, "speed": None}
-        except MetricsQueryError:
-            logger.exception("I/O usage query failed")
-            raise
 
-    if metric == "speed":
-        try:
+        if metric == "speed":
             speed = await _speed_metrics(device_id, period, start, end)
             return {"items": [], "speed": speed or None}
-        except MetricsQueryError:
-            logger.exception("Speed query failed")
-            raise
 
-    if start and end:
-        try:
+        if start and end:
             results = await _raw_metrics_rows(device_id, metric, start, end)
             return {"items": results, "speed": None}
-        except MetricsQueryError:
-            logger.exception("VictoriaMetrics metrics query failed")
-            raise
 
-    if metric is None:
-        return {"items": [], "speed": None}
+        if metric is None:
+            return {"items": [], "speed": None}
 
-    try:
         results = await _history_metrics_rows(device_id, metric, period)
         return {"items": results, "speed": None}
     except MetricsQueryError:
-        logger.exception("VictoriaMetrics metrics query failed")
+        logger.exception("VictoriaMetrics query failed (device_id=%s, period=%s, metric=%s)", device_id, period, metric)
         raise
 
 

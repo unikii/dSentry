@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.constants import (
     MAX_DEVICES_PER_PUSH,
-    MAX_EVENTS_PER_PUSH,
     MAX_METAS_PER_PUSH,
     MAX_METRICS_PER_PUSH,
     MAX_RAW_BASE64_CHARS,

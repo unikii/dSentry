@@ -12,19 +12,24 @@ Queries use VictoriaMetrics' PromQL/MetricsQL API. The rest of the application
 only deals with plain rows, so this module keeps the transport details here.
 """
 
+from contextlib import asynccontextmanager
 import json
 import logging
-from typing import Any
+from typing import Any, AsyncIterator
 
 import httpx
 
 from app.config import settings
+from app.constants import MAX_VM_EXPORT_BYTES
 
 logger = logging.getLogger("dsentry.metrics")
 
 
 class MetricsQueryError(RuntimeError):
     """VictoriaMetrics failed or rejected a query."""
+
+
+_SHARED_CLIENT: httpx.AsyncClient | None = None
 
 
 def _base_url() -> str:
@@ -40,11 +45,35 @@ def _auth() -> tuple[str, str] | None:
     return None
 
 
-def _client() -> httpx.AsyncClient:
+def _new_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(
         timeout=settings.victoriametrics_timeout_seconds,
         auth=_auth(),
     )
+
+
+async def init_metrics_client() -> None:
+    """Create the shared VictoriaMetrics HTTP client pool for lifespan."""
+    global _SHARED_CLIENT
+    if _SHARED_CLIENT is not None and not _SHARED_CLIENT.is_closed:
+        await _SHARED_CLIENT.aclose()
+    _SHARED_CLIENT = _new_client()
+
+
+async def close_metrics_client() -> None:
+    global _SHARED_CLIENT
+    if _SHARED_CLIENT is not None and not _SHARED_CLIENT.is_closed:
+        await _SHARED_CLIENT.aclose()
+    _SHARED_CLIENT = None
+
+
+@asynccontextmanager
+async def _client() -> AsyncIterator[httpx.AsyncClient]:
+    if _SHARED_CLIENT is not None and not _SHARED_CLIENT.is_closed:
+        yield _SHARED_CLIENT
+        return
+    async with _new_client() as client:
+        yield client
 
 
 async def _get_json(path: str, params: dict[str, Any]) -> dict:
@@ -114,7 +143,7 @@ async def vm_export(
     start: float | None = None,
     end: float | None = None,
 ) -> list[dict]:
-    """Export raw samples in VictoriaMetrics' JSON-line format."""
+    """Export raw samples in VictoriaMetrics' JSON-line format with a size cap."""
     params: dict[str, Any] = {"match[]": match}
     if start is not None:
         params["start"] = f"{start:.3f}"
@@ -122,28 +151,38 @@ async def vm_export(
         params["end"] = f"{end:.3f}"
 
     url = f"{_base_url()}/api/v1/export"
+    rows: list[dict] = []
+    bytes_read = 0
     try:
         async with _client() as client:
-            resp = await client.get(url, params=params)
+            async with client.stream("GET", url, params=params) as resp:
+                if resp.status_code != 200:
+                    err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                    raise MetricsQueryError(
+                        f"VictoriaMetrics export failed ({resp.status_code}): {err_body[:200]}"
+                    )
+                async for line in resp.aiter_lines():
+                    bytes_read += len(line) + 1
+                    if bytes_read > MAX_VM_EXPORT_BYTES:
+                        logger.warning(
+                            "VictoriaMetrics export truncated at %d bytes",
+                            MAX_VM_EXPORT_BYTES,
+                        )
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError as exc:
+                        raise MetricsQueryError(
+                            "VictoriaMetrics export returned invalid JSON"
+                        ) from exc
+    except MetricsQueryError:
+        raise
     except Exception as exc:
         raise MetricsQueryError(f"VictoriaMetrics export failed: {exc}") from exc
 
-    if resp.status_code != 200:
-        raise MetricsQueryError(
-            f"VictoriaMetrics export failed ({resp.status_code}): {resp.text[:200]}"
-        )
-
-    rows: list[dict] = []
-    for line in resp.text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rows.append(json.loads(line))
-        except ValueError as exc:
-            raise MetricsQueryError(
-                "VictoriaMetrics export returned invalid JSON"
-            ) from exc
     return rows
 
 
@@ -250,7 +289,9 @@ def _build_line_protocol(
         # callers skip it instead of failing the whole batch write.
         return ""
     field_str = ",".join(field_parts)
-    line = f"{_escape_measurement(measurement)},{tag_str} {field_str}"
+    meas = _escape_measurement(measurement)
+    prefix = f"{meas},{tag_str}" if tag_str else meas
+    line = f"{prefix} {field_str}"
     if ts_s is not None:
         line += f" {ts_s}"
     return line

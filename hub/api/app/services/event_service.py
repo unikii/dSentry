@@ -1,5 +1,7 @@
 from aiosqlite import Connection
 
+from app.utils import paginate_offset
+
 
 async def list_events(
     db: Connection,
@@ -7,7 +9,7 @@ async def list_events(
     plimit: int = 50,
     pnum: int = 1,
 ) -> tuple[list[dict], int]:
-    offset = (pnum - 1) * plimit
+    offset = paginate_offset(pnum, plimit)
     cursor = await db.execute(
         "SELECT COUNT(*) FROM events WHERE user_id = ?",
         (user_id,),

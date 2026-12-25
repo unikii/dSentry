@@ -23,6 +23,8 @@ class LoginRateLimiter:
         cutoff = now - self.window_seconds
         while events and events[0] <= cutoff:
             events.popleft()
+        if not events:
+            self._failures.pop(key, None)
         return events
 
     def _sweep(self, now: float) -> None:

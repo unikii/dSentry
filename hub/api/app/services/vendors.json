@@ -36,7 +36,6 @@
     "aigo":        "Aigo"
   },
   "nvme_pci_vendors": {
-    "//": "--- TIER 1 IN-HOUSE MANUFACTURERS ---",
     "0x144D": "Samsung",
     "0x15B7": "SanDisk / Western Digital",
     "0x1C5C": "SK Hynix",
@@ -46,8 +45,6 @@
     "0x1D0F": "Kioxia (Formerly Toshiba Memory)",
     "0x1E0F": "Kioxia (Alternate/Enterprise)",
     "0x1179": "Toshiba",
-
-    "//": "--- INDEPENDENT CONTROLLER SILICON VENDORS ---",
     "0x1E4B": "Maxio Technology",
     "0x1987": "Phison Electronics",
     "0x126F": "Silicon Motion (SMI)",
@@ -55,8 +52,6 @@
     "0x10EC": "Realtek Semiconductor",
     "0x1E3B": "Realtek Storage",
     "0x1D1D": "Microsemi / Microchip",
-
-    "//": "--- MAJOR INTEGRATORS, BRANDERS & CONSOLIDATORS ---",
     "0x1D97": "Longsys (Lexar / Foresee)",
     "0x2646": "Kingston Technology",
     "0x1CC1": "ADATA Technology",
@@ -66,8 +61,6 @@
     "0x1E95": "Solidigm",
     "0x025E": "Solidigm (Legacy Intel NAND Division)",
     "0x8086": "Intel (Core Infrastructure/Legacy)",
-
-    "//": "--- HIGH-VOLUME OEM / SERVER ENTERPRISE VENDORS ---",
     "0x1CC4": "UMIS / Ramaxel (Lenovo OEM standard)",
     "0x193D": "YMTC (Yangtze Memory Technologies)",
     "0x106B": "Apple",

@@ -1,7 +1,7 @@
-import { useMemo } from "react";
+import { useId } from "react";
 import { Download } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { Skeleton } from "@/components/ui/skeleton";
 
 export interface ChartPoint {
@@ -20,6 +20,19 @@ interface MetricChartProps {
   formatValue: (v: number) => string;
   formatAxis?: (v: number) => string;
   emptyText?: string;
+}
+
+function escapeCsvCell(value: string | number): string {
+  const s = String(value);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function safeFilename(title: string): string {
+  const cleaned = title
+    .trim()
+    .replace(/[\\/:*?"<>|\s]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "metrics";
 }
 
 function ChartTooltip({ active, payload, formatValue }: { active?: boolean; payload?: { payload: ChartPoint }[]; formatValue: (v: number) => string }) {
@@ -42,22 +55,23 @@ export function MetricChart({
   formatAxis,
   emptyText,
 }: MetricChartProps) {
-  const gradientId = useMemo(
-    () => `area-fill-${title.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase()}`,
-    [title],
-  );
+  const reactId = useId();
+  const gradientId = `area-fill-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
 
   const { t } = useLanguage();
 
   const exportCsv = () => {
-    const rows = ["label,full_label,value", ...data.map((p) => `${JSON.stringify(p.label)},${JSON.stringify(p.fullLabel)},${p.value}`)];
-    const blob = new Blob([rows.join("\n")], { type: "text/csv" });
+    const rows = [
+      "label,full_label,value",
+      ...data.map((p) => `${escapeCsvCell(p.label)},${escapeCsvCell(p.fullLabel)},${escapeCsvCell(p.value)}`),
+    ];
+    const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${title.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}.csv`;
+    a.download = `${safeFilename(title)}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

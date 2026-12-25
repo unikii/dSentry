@@ -1,5 +1,5 @@
 import { Toaster as Sonner, type ToasterProps } from "sonner";
-import { useTheme } from "@/context/use-theme";
+import { useTheme } from "@/context/theme-context";
 
 function Toaster({ ...props }: ToasterProps) {
   const { resolved } = useTheme();
@@ -9,6 +9,7 @@ function Toaster({ ...props }: ToasterProps) {
       theme={resolved as ToasterProps["theme"]}
       className="toaster group"
       position="bottom-right"
+      mobileOffset={{ bottom: "5.5rem" }}
       richColors
       style={
         {

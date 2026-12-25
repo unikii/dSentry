@@ -17,6 +17,10 @@ type fixtureExpectation struct {
 }
 
 var fixtureExpectations = []fixtureExpectation{
+	{"linux_nvme1.json", "nvme", true, 0, "KINGSTON SA2000M81000G", "50026B7683CC0000"},
+	{"linux_vm.json", "scsi_ssd", true, 0, "QEMU QEMU HARDDISK", ""},
+	{"mac_nvme.json", "nvme", true, 0, "APPLE SSD AP0256Z", "0ba0230be3d40000"},
+	{"mac_ssd.json", "ata_ssd", true, 0, "APPLE SSD SM0256F", "S1K4NYAF000000"},
 	{"scsci_hgst.json", "scsi_hdd", true, 0, "HGST HUH721010AL42C0", "2TJR0000"},
 	{"scsi_sg1.json", "scsi_hdd", true, 0, "SEAGATE ST16000NM005J", "ZR600GV10000C00000QZ"},
 	{"scsi_sg2.json", "scsi_hdd", true, 0, "SEAGATE ST20000NM002D", "XXXXXXXXxxxxxxxxxxxx"},
@@ -35,7 +39,9 @@ var fixtureExpectations = []fixtureExpectation{
 	{"smart-nvme.json", "nvme", true, 0, "INTEL SSDPEKNW010T8", "BTNH93710FS91P0B"},
 	{"smart-pass.json", "ata_hdd", false, 0, "", ""},
 	{"smart-raid.json", "scsi_hdd", true, 0, "Intel Raid 1 Volume", "Volume1"},
-	{"smart-sat.json", "ata_hdd", true, 1, "", ""},
+	// Attr 196 (Reallocation Event Count) far exceeds the highest observed bucket (45),
+	// so critical-attribute threshold evaluation classifies it as failed (2).
+	{"smart-sat.json", "ata_hdd", true, 2, "", ""},
 	{"smart-scsi2.json", "scsi_hdd", true, 0, "SEAGATE ST1200MM0088", "Z4028VRY0000C810BZXB"},
 	{"smart-scsi.json", "scsi_hdd", true, 2, "SEAGATE ST4000NM0043", "Z1Z5DWJK0000XXXXXXXX"},
 }

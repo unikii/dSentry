@@ -43,3 +43,41 @@ func TestStateSaveUsesPrivatePermissions(t *testing.T) {
 		t.Fatalf("state permissions = %04o, want 0600", mode)
 	}
 }
+
+func TestConfigLoadAndDeviceArgsCaseInsensitive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsnode.toml")
+	if err := GenerateDefault(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Commands.SmartctlBin != "smartctl" {
+		t.Fatalf("SmartctlBin = %q, want smartctl", cfg.Commands.SmartctlBin)
+	}
+
+	cfg.Devices = []DeviceOverride{{
+		Device: "/dev/SDA",
+		Commands: struct {
+			MetricsSmartArgs string `toml:"metrics_smart_args"`
+		}{MetricsSmartArgs: "-a --json -T permissive"},
+	}}
+	if got := cfg.GetCommandMetricsSmartArgs("/dev/sda"); got != "-a --json -T permissive" {
+		t.Fatalf("GetCommandMetricsSmartArgs() = %q, want override", got)
+	}
+}
+
+func TestConfigLoadEmptySmartctlBinDefaultsToSmartctl(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dsnode.toml")
+	if err := os.WriteFile(path, []byte("[commands]\nsmartctl_bin = \"\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Commands.SmartctlBin != "smartctl" {
+		t.Fatalf("SmartctlBin = %q, want smartctl", cfg.Commands.SmartctlBin)
+	}
+}

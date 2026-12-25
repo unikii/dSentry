@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertTriangle, ArrowLeft, Cpu, FileJson, Gauge, HardDrive, ListTree, Server, TerminalSquare } from "lucide-react";
 import { updateDevice, type DeviceResponse } from "@/client";
 import { SmartBadge } from "@/components/SmartBadge";
@@ -7,7 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { unwrap } from "@/lib/api";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
+import { tStatic } from "@/i18n";
 import { saveDeviceTags } from "@/lib/device-tags";
 import { deviceTypeMeta } from "@/lib/constants";
 import { formatBytes, formatDateTime } from "@/lib/format";
@@ -66,16 +67,32 @@ function extValue(key: string, value: unknown): string {
 export function DeviceDetailView({ device, nodeName, pushInterval, onBack, onChanged }: DeviceDetailViewProps) {
   const { t } = useLanguage();
   const [tab, setTab] = useState("metrics");
+  // Keep the critical banner visible during this visit even after acknowledging clear_last_event.
+  const [bannerEventAt, setBannerEventAt] = useState<string | null>(device.last_event_at ?? null);
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+
+  useEffect(() => {
+    setBannerEventAt(device.last_event_at ?? null);
+  }, [device.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Acknowledge the critical-event highlight when the user opens the device.
   useEffect(() => {
     if (!device.last_event_at) return;
+    setBannerEventAt(device.last_event_at);
+    let cancelled = false;
     const id = device.id;
     unwrap(updateDevice({ path: { device_id: id }, body: { clear_last_event: true } }))
-      .then(onChanged)
-      .catch((e) => toastError(e, t("detail.failedAck")));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device.id]);
+      .then((updated) => {
+        if (!cancelled) onChangedRef.current(updated);
+      })
+      .catch((e) => {
+        if (!cancelled) toastError(e, tStatic("detail.failedAck"));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [device.id, device.last_event_at]);
 
   const meta = deviceTypeMeta(device.device_type);
   const extEntries = useMemo(
@@ -139,12 +156,12 @@ export function DeviceDetailView({ device, nodeName, pushInterval, onBack, onCha
         </section>
       </div>
 
-      {device.last_event_at && (
+      {bannerEventAt && (
         <div className="border-destructive/25 bg-destructive/[0.06] text-destructive relative flex items-center gap-3 overflow-hidden rounded-xl border px-3.5 py-2.5 text-[12px]">
           <span className="bg-destructive/10 text-destructive flex size-7 shrink-0 items-center justify-center rounded-lg">
             <AlertTriangle className="size-4" />
           </span>
-          <span className="relative">{t("detail.criticalBanner", { when: formatDateTime(device.last_event_at) })}</span>
+          <span className="relative">{t("detail.criticalBanner", { when: formatDateTime(bannerEventAt) })}</span>
         </div>
       )}
 

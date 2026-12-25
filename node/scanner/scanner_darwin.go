@@ -40,7 +40,16 @@ func (s *Scanner) resolveDarwinIOServiceDevices(parent context.Context, devices 
 		logutil.Debugf("Warning: failed to enumerate macOS disks, keeping scan results: %v", err)
 		return devices
 	}
-	return fallback
+	// Re-apply configured device overrides (ignore / RAID / custom types)
+	// against the enumerated disks.
+	scanDevices := make([]ScanDevice, 0, len(fallback))
+	for _, d := range fallback {
+		scanDevices = append(scanDevices, ScanDevice{
+			Name: DevicePrefix() + d.DeviceName,
+			Type: d.DeviceType,
+		})
+	}
+	return groupScannedDevices(ScanResult{Devices: scanDevices}, s.Config.Devices)
 }
 
 var reWholeDisk = regexp.MustCompile(`^disk\d+$`)
@@ -55,6 +64,7 @@ func (s *Scanner) enumerateDarwinDisks(parent context.Context) ([]ScannedDevice,
 	}
 
 	// Query diskutil once for the whole scan instead of spawning it per device.
+	// If diskutil fails (physical == nil), fall back to probing all whole disks.
 	physical := physicalDarwinDisks(parent)
 
 	bin := s.Config.Commands.SmartctlBin
@@ -66,18 +76,23 @@ func (s *Scanner) enumerateDarwinDisks(parent context.Context) ([]ScannedDevice,
 			continue
 		}
 
-		if !physical[base] {
+		if physical != nil && !physical[base] {
 			continue
 		}
 
 		ctx, cancel := context.WithTimeout(parent, smartctlTimeout)
 		cmd := exec.CommandContext(ctx, bin, "-i", "--json", disk)
-		output, err := cmd.Output()
+		output, cmdErr := cmd.Output()
 		cancel()
 		if parent.Err() != nil {
 			return nil, parent.Err()
 		}
-		if err != nil {
+		// smartctl may exit non-zero (e.g. exit bit 2 on Apple Silicon) while
+		// still emitting valid JSON; parse stdout whenever it is non-empty.
+		if len(output) == 0 {
+			if cmdErr != nil {
+				continue
+			}
 			continue
 		}
 

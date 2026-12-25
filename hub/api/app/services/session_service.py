@@ -41,7 +41,13 @@ async def revoke_session(db: Connection, session_id: str) -> bool:
     return cursor.rowcount > 0
 
 
-async def revoke_all_sessions(db: Connection, user_id: int, except_session: str | None = None) -> None:
+async def revoke_all_sessions(
+    db: Connection,
+    user_id: int,
+    except_session: str | None = None,
+    *,
+    commit: bool = True,
+) -> None:
     """Revoke every live session of a user, optionally sparing one (the
     session that performed the revoking action, e.g. a password change)."""
     if except_session is None:
@@ -54,4 +60,5 @@ async def revoke_all_sessions(db: Connection, user_id: int, except_session: str 
             "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND id != ?",
             (_now(), user_id, except_session),
         )
-    await db.commit()
+    if commit:
+        await db.commit()

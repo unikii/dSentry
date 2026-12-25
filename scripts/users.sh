@@ -36,38 +36,44 @@ usage() {
     echo "  ./scripts/users.sh -f docker-compose.yml list" >&2
 }
 
-# Extract our own -f/--compose-file flag; the rest goes to manage_users.py.
-PASSTHROUGH=""
+# Extract our own -f/--compose-file flag while preserving exact argument
+# boundaries (passwords or usernames may contain spaces or glob characters).
 SHOW_HELP=0
-while [ $# -gt 0 ]; do
-    case "$1" in
+ARGC=$#
+i=0
+while [ "$i" -lt "$ARGC" ]; do
+    arg="$1"
+    shift
+    i=$((i + 1))
+    case "$arg" in
         -f|--compose-file)
-            [ $# -lt 2 ] && { echo "Missing value for $1" >&2; exit 1; }
-            COMPOSE_FILE="$2"
-            shift 2
+            if [ "$i" -ge "$ARGC" ]; then
+                echo "Missing value for $arg" >&2
+                exit 1
+            fi
+            COMPOSE_FILE="$1"
+            shift
+            i=$((i + 1))
             ;;
         --compose-file=*)
-            COMPOSE_FILE="${1#--compose-file=}"
-            shift
+            COMPOSE_FILE="${arg#--compose-file=}"
             ;;
         -h|--help)
             SHOW_HELP=1
-            PASSTHROUGH="$PASSTHROUGH $1"
-            shift
-            break
+            set -- "$@" "$arg"
             ;;
         *)
-            PASSTHROUGH="$PASSTHROUGH $1"
-            shift
+            set -- "$@" "$arg"
             ;;
     esac
 done
-# Word-splitting of $PASSTHROUGH is intentional (POSIX sh, no arrays).
-# shellcheck disable=SC2086
+
+case "$COMPOSE_FILE" in
+    /*) COMPOSE_PATH="$COMPOSE_FILE" ;;
+    *)  COMPOSE_PATH="$ROOT/$COMPOSE_FILE" ;;
+esac
 
 # No command at all: friendly usage, no docker calls.
-# shellcheck disable=SC2086
-set -- $PASSTHROUGH
 if [ $# -eq 0 ]; then
     usage
     exit 2
@@ -75,7 +81,7 @@ fi
 
 stack_up() {
     # True when the API container of the selected Compose file is running.
-    docker compose -f "$ROOT/$COMPOSE_FILE" ps api 2>/dev/null | grep -q -E "Up|running"
+    docker compose -f "$COMPOSE_PATH" ps api 2>/dev/null | grep -q -E "Up|running"
 }
 
 if [ "$SHOW_HELP" -eq 1 ]; then
@@ -85,26 +91,35 @@ if [ "$SHOW_HELP" -eq 1 ]; then
     VENV_HELP="$ROOT/hub/api/.venv"
     if [ -x "$VENV_HELP/bin/python" ]; then
         cd "$ROOT/hub/api"
-        # shellcheck disable=SC2086
-        exec "$VENV_HELP/bin/python" manage_users.py $PASSTHROUGH
+        exec "$VENV_HELP/bin/python" manage_users.py "$@"
     fi
-    if [ -f "$ROOT/$COMPOSE_FILE" ] && stack_up; then
-        # shellcheck disable=SC2086
-        exec docker compose -f "$ROOT/$COMPOSE_FILE" exec -T api python /hub/manage_users.py $PASSTHROUGH
+    if [ -f "$COMPOSE_PATH" ] && stack_up; then
+        exec docker compose -f "$COMPOSE_PATH" exec -T api python /hub/manage_users.py "$@"
     fi
     exit 0
 fi
 
 # Fill in a missing username interactively instead of dumping an
-# argparse error.
+# argparse error. Skip option values (e.g. `--password SECRET`) when checking
+# whether a positional username was supplied.
 CMD="$1"
 case "$CMD" in
     create|set-password|clear-password|enable|disable)
-        shift
         HAS_USER=0
+        SKIP_NEXT=0
+        FIRST=1
         for a in "$@"; do
+            if [ "$FIRST" -eq 1 ]; then
+                FIRST=0
+                continue
+            fi
+            if [ "$SKIP_NEXT" -eq 1 ]; then
+                SKIP_NEXT=0
+                continue
+            fi
             case "$a" in
-                -*) ;;
+                --password) SKIP_NEXT=1 ;;
+                --password=*|-*) ;;
                 *) HAS_USER=1; break ;;
             esac
         done
@@ -115,13 +130,13 @@ case "$CMD" in
                 echo "username is required" >&2
                 exit 2
             fi
-            PASSTHROUGH="$PASSTHROUGH $INPUT_USER"
+            set -- "$@" "$INPUT_USER"
         fi
         ;;
 esac
 
-if [ ! -f "$ROOT/$COMPOSE_FILE" ]; then
-    echo "Compose file not found: $ROOT/$COMPOSE_FILE" >&2
+if [ ! -f "$COMPOSE_PATH" ]; then
+    echo "Compose file not found: $COMPOSE_PATH" >&2
     exit 1
 fi
 
@@ -129,20 +144,17 @@ if stack_up; then
     if [ -t 0 ]; then
         # Interactive terminal: let compose allocate a TTY so the secure
         # getpass() password prompt inside the container works.
-        # shellcheck disable=SC2086
-        exec docker compose -f "$ROOT/$COMPOSE_FILE" exec api python /hub/manage_users.py $PASSTHROUGH
+        exec docker compose -f "$COMPOSE_PATH" exec api python /hub/manage_users.py "$@"
     fi
     # Non-interactive (pipe/CI): no TTY to allocate; password must come
     # via --password (or --no-password in private mode).
-    # shellcheck disable=SC2086
-    exec docker compose -f "$ROOT/$COMPOSE_FILE" exec -T api python /hub/manage_users.py $PASSTHROUGH
+    exec docker compose -f "$COMPOSE_PATH" exec -T api python /hub/manage_users.py "$@"
 fi
 
 VENV="$ROOT/hub/api/.venv"
 if [ -x "$VENV/bin/python" ]; then
     cd "$ROOT/hub/api"
-    # shellcheck disable=SC2086
-    exec "$VENV/bin/python" manage_users.py $PASSTHROUGH
+    exec "$VENV/bin/python" manage_users.py "$@"
 fi
 
 echo "API container is not running and no local venv found." >&2

@@ -16,16 +16,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEnvs } from "@/context/use-envs";
-import { useLanguage } from "@/context/use-lang";
+import { useEnvs } from "@/context/envs-context";
+import { useLanguage } from "@/context/lang-context";
 import { unwrap } from "@/lib/api";
-import { formatDate, formatRelative, parseUTC } from "@/lib/format";
-import { useNow } from "@/lib/use-now";
+import { formatDate, formatNumber, formatRelative, isNodeOffline, nodeOfflineMinutes } from "@/lib/format";
 import { toastError } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 interface NodeCardProps {
   node: NodeResponse;
+  now?: number;
   onChanged: (node: NodeResponse) => void;
   onDeleted: (id: number) => void;
 }
@@ -39,7 +39,7 @@ function DataField({ label, value }: { label: string; value: React.ReactNode }) 
   );
 }
 
-export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
+export function NodeCard({ node, now, onChanged, onDeleted }: NodeCardProps) {
   const { envs } = useEnvs();
   const { t } = useLanguage();
   const [editingName, setEditingName] = useState(false);
@@ -53,10 +53,8 @@ export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
   const hostname = node.hostname || `Node #${node.id}`;
   const deviceCount = node.last_device_push?.length ?? 0;
 
-  const intervalMs = ((envs?.global_push_interval ?? 5) + 5) * 60_000;
-  const now = useNow();
-  const lastPush = parseUTC(node.last_metrics_push);
-  const offline = !lastPush || now - lastPush.getTime() > intervalMs;
+  const offlineMinutes = nodeOfflineMinutes(envs?.global_push_interval);
+  const offline = isNodeOffline(node.last_metrics_push, envs?.global_push_interval, now);
 
   const saveHostname = async () => {
     setEditingName(false);
@@ -87,12 +85,12 @@ export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
     setDeleting(true);
     try {
       await unwrap(deleteNode({ path: { node_id: node.id } }));
+      setConfirmOpen(false);
       onDeleted(node.id);
     } catch (e) {
       toastError(e, t("node.failedDelete"));
     } finally {
       setDeleting(false);
-      setConfirmOpen(false);
     }
   };
 
@@ -168,7 +166,7 @@ export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("node.editHostname")}
-                  className="text-muted-foreground/60 hover:text-foreground -my-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+                  className="text-muted-foreground/60 hover:text-foreground -my-1 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                   onClick={() => setEditingName(true)}
                 >
                   <Pencil className="size-3.5" />
@@ -188,7 +186,7 @@ export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
                     <WifiOff className="size-3" /> {t("node.offline")}
                   </Badge>
                 </TooltipTrigger>
-                <TooltipContent>{t("node.offlineTip", { minutes: (envs?.global_push_interval ?? 5) + 5 })}</TooltipContent>
+                <TooltipContent>{t("node.offlineTip", { minutes: offlineMinutes })}</TooltipContent>
               </Tooltip>
             ) : (
               <Badge variant="outline" className="border-success/25 bg-success/10 text-success gap-1.5">
@@ -201,7 +199,7 @@ export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("node.delete")}
-                  className="text-muted-foreground/60 hover:text-destructive -mr-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
+                  className="text-muted-foreground/60 hover:text-destructive -mr-1 opacity-100 transition-opacity focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
                   onClick={() => {
                     setConfirmText("");
                     setConfirmOpen(true);
@@ -226,7 +224,7 @@ export function NodeCard({ node, onChanged, onDeleted }: NodeCardProps) {
             }
           />
           <DataField label={t("node.lastPush")} value={formatRelative(node.last_metrics_push)} />
-          <DataField label={t("node.pushes")} value={<span className="tnum font-mono text-[11px]">{node.push_count.toLocaleString()}</span>} />
+          <DataField label={t("node.pushes")} value={<span className="tnum font-mono text-[11px]">{formatNumber(node.push_count)}</span>} />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">

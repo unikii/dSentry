@@ -93,6 +93,11 @@ def paginate_offset(pnum: int, plimit: int) -> int:
     return (pnum - 1) * plimit
 
 
+def escape_like(s: str) -> str:
+    """Escape LIKE wildcards so keyword searches match literally."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def device_limit_exceeded(device_limit: int, count: int) -> bool:
     """Soft limit check for one push payload (not lifetime registrations)."""
     return device_limit > 0 and count > device_limit

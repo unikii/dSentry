@@ -16,23 +16,20 @@ import (
 // ============================================
 
 type SmartctlOutput struct {
-	JSONFormatVersion []int            `json:"json_format_version"`
-	LocalTime         LocalTime        `json:"local_time"`
-	Smartctl          SmartctlInfo     `json:"smartctl"`
-	Device            DeviceInfo       `json:"device"`
-	ModelFamily       string           `json:"model_family,omitempty"`
-	ModelName         string           `json:"model_name"`
-	SerialNumber      string           `json:"serial_number"`
-	WWN               *WWNInfo         `json:"wwn,omitempty"`
-	LogicalUnitID     string           `json:"logical_unit_id,omitempty"`
-	FirmwareVersion   string           `json:"firmware_version"`
-	UserCapacity      *UserCapacity    `json:"user_capacity,omitempty"`
-	LogicalBlockSize  int64            `json:"logical_block_size,omitempty"`
-	SMARTSupport      *SMARTSupport    `json:"smart_support,omitempty"`
-	SMARTStatus       *SMARTStatus     `json:"smart_status,omitempty"`
-	Temperature       *TemperatureInfo `json:"temperature,omitempty"`
-	PowerOnTime       *PowerOnTimeInfo `json:"power_on_time,omitempty"`
-	PowerCycleCount   *int             `json:"power_cycle_count,omitempty"`
+	Device           DeviceInfo       `json:"device"`
+	ModelFamily      string           `json:"model_family,omitempty"`
+	ModelName        string           `json:"model_name"`
+	SerialNumber     string           `json:"serial_number"`
+	WWN              *WWNInfo         `json:"wwn,omitempty"`
+	LogicalUnitID    string           `json:"logical_unit_id,omitempty"`
+	FirmwareVersion  string           `json:"firmware_version"`
+	UserCapacity     *UserCapacity    `json:"user_capacity,omitempty"`
+	LogicalBlockSize int64            `json:"logical_block_size,omitempty"`
+	SMARTSupport     *SMARTSupport    `json:"smart_support,omitempty"`
+	SMARTStatus      *SMARTStatus     `json:"smart_status,omitempty"`
+	Temperature      *TemperatureInfo `json:"temperature,omitempty"`
+	PowerOnTime      *PowerOnTimeInfo `json:"power_on_time,omitempty"`
+	PowerCycleCount  *int             `json:"power_cycle_count,omitempty"`
 
 	FormFactor   *FormFactorInfo `json:"form_factor,omitempty"`
 	RotationRate *int            `json:"rotation_rate,omitempty"`
@@ -51,6 +48,8 @@ type SmartctlOutput struct {
 	SCSIRevision             string                    `json:"scsi_revision,omitempty"`
 	SCSIModelName            string                    `json:"scsi_model_name,omitempty"`
 	SCSISerialNumber         string                    `json:"scsi_serial_number,omitempty"`
+	Vendor                   string                    `json:"vendor,omitempty"`
+	Revision                 string                    `json:"revision,omitempty"`
 	SCSIEnvironmentalReports *SCSIEnvironmentalReports `json:"scsi_environmental_reports,omitempty"`
 
 	NVMESMARTHealth          *NVMESMARTHealth            `json:"nvme_smart_health_information_log,omitempty"`
@@ -76,7 +75,6 @@ type NVMePCIVendorInfo struct {
 }
 
 type NVMeNamespace struct {
-	ID   int          `json:"id"`
 	Size UserCapacity `json:"size"`
 }
 
@@ -87,6 +85,16 @@ func (o *SmartctlOutput) Normalize() {
 	if o.SerialNumber == "" && o.SCSISerialNumber != "" {
 		o.SerialNumber = o.SCSISerialNumber
 	}
+	if o.SCSIVendor == "" && o.Vendor != "" {
+		o.SCSIVendor = o.Vendor
+	}
+	if o.FirmwareVersion == "" {
+		if o.SCSIRevision != "" {
+			o.FirmwareVersion = o.SCSIRevision
+		} else if o.Revision != "" {
+			o.FirmwareVersion = o.Revision
+		}
+	}
 	if o.UserCapacity == nil || o.UserCapacity.Bytes == 0 {
 		if o.NVMeTotalCapacity != nil && *o.NVMeTotalCapacity > 0 {
 			o.UserCapacity = &UserCapacity{Bytes: *o.NVMeTotalCapacity}
@@ -96,18 +104,8 @@ func (o *SmartctlOutput) Normalize() {
 	}
 }
 
-type SmartctlInfo struct {
-	Version      []int    `json:"version"`
-	SVNRevision  string   `json:"svn_revision"`
-	PlatformInfo string   `json:"platform_info"`
-	BuildInfo    string   `json:"build_info"`
-	Argv         []string `json:"argv"`
-	ExitStatus   int      `json:"exit_status"`
-}
-
 type DeviceInfo struct {
 	Name     string `json:"name"`
-	InfoName string `json:"info_name"`
 	Type     string `json:"type"`
 	Protocol string `json:"protocol"`
 }
@@ -129,14 +127,12 @@ type SMARTSupport struct {
 }
 
 type SMARTStatus struct {
-	Passed bool   `json:"passed"`
-	String string `json:"string,omitempty"`
+	Passed bool `json:"passed"`
 }
 
 type TemperatureInfo struct {
 	Current          int `json:"current"`
 	DriveTrip        int `json:"drive_trip,omitempty"`
-	DriveMax         int `json:"drive_max,omitempty"`
 	OpLimitMax       int `json:"op_limit_max,omitempty"`
 	CriticalLimitMax int `json:"critical_limit_max,omitempty"`
 }
@@ -147,8 +143,7 @@ type PowerOnTimeInfo struct {
 }
 
 type ATASMARTAttributes struct {
-	Revision int                 `json:"revision"`
-	Table    []ATASMARTAttribute `json:"table"`
+	Table []ATASMARTAttribute `json:"table"`
 }
 
 type ATASMARTAttribute struct {
@@ -158,17 +153,7 @@ type ATASMARTAttribute struct {
 	Worst      int    `json:"worst"`
 	Thresh     int    `json:"thresh"`
 	WhenFailed string `json:"when_failed"`
-	Flags      struct {
-		Value         int    `json:"value"`
-		String        string `json:"string"`
-		Prefailure    bool   `json:"prefailure"`
-		UpdatedOnline bool   `json:"updated_online"`
-		Performance   bool   `json:"performance"`
-		ErrorRate     bool   `json:"error_rate"`
-		EventCount    bool   `json:"event_count"`
-		AutoKeep      bool   `json:"auto_keep"`
-	} `json:"flags"`
-	Raw struct {
+	Raw        struct {
 		Value  int64  `json:"value"`
 		String string `json:"string"`
 	} `json:"raw"`
@@ -200,17 +185,12 @@ type NVMESMARTHealth struct {
 }
 
 type SCSIErrorCounters struct {
-	Read   *SCSIErrorCountersEntry `json:"read,omitempty"`
-	Write  *SCSIErrorCountersEntry `json:"write,omitempty"`
-	Verify *SCSIErrorCountersEntry `json:"verify,omitempty"`
+	Read  *SCSIErrorCountersEntry `json:"read,omitempty"`
+	Write *SCSIErrorCountersEntry `json:"write,omitempty"`
 }
 
 type SCSIErrorCountersEntry struct {
-	CorrectionAlgorithmInvocations   *uint64        `json:"correction_algorithm_invocations,omitempty"`
-	ErrorsCorrectedByEccFast         *uint64        `json:"errors_corrected_by_eccfast,omitempty"`
-	ErrorsCorrectedByEccDelayed      *uint64        `json:"errors_corrected_by_eccdelayed,omitempty"`
 	ErrorsCorrectedByRereadsRewrites *uint64        `json:"errors_corrected_by_rereads_rewrites,omitempty"`
-	TotalErrorsCorrected             *uint64        `json:"total_errors_corrected,omitempty"`
 	TotalUncorrectedErrors           *uint64        `json:"total_uncorrected_errors,omitempty"`
 	GigabytesProcessed               *SCSIGigabytes `json:"gigabytes_processed,omitempty"`
 }
@@ -233,9 +213,11 @@ func (g *SCSIGigabytes) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(data, &s); err != nil {
 			return err
 		}
-		val, err := strconv.ParseFloat(s, 64)
+		val, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 		if err != nil {
-			return err
+			// Some drives report non-numeric placeholders like "N/A"; treat as unset
+			// instead of failing the entire SMART JSON parse.
+			return nil
 		}
 		g.Value = val
 		g.Units = "GB"
@@ -308,18 +290,10 @@ type SCSITemperature struct {
 }
 
 type SCSIProtocolPort struct {
-	LogicalUnitsServed struct {
-		LUNInPort    int `json:"lun_in_port,omitempty"`
-		NumberOfLuns int `json:"number_of_luns,omitempty"`
-	} `json:"logical_units_served,omitempty"`
-	RelativeTargetPortIdentifier uint16  `json:"relative_target_port_identifier,omitempty"`
-	SASAddress                   string  `json:"sas_address,omitempty"`
-	GDT                          int     `json:"gdt,omitempty"`
-	PhyIdentifier                int     `json:"phy_identifier,omitempty"`
-	InvalidDwordCount            *uint64 `json:"invalid_dword_count,omitempty"`
-	RunningDisparityErrorCount   *uint64 `json:"running_disparity_error_count,omitempty"`
-	LossOfDwordSyncCount         *uint64 `json:"loss_of_dword_sync_count,omitempty"`
-	PhyResetProblemCount         *uint64 `json:"phy_reset_problem_count,omitempty"`
+	InvalidDwordCount          *uint64 `json:"invalid_dword_count,omitempty"`
+	RunningDisparityErrorCount *uint64 `json:"running_disparity_error_count,omitempty"`
+	LossOfDwordSyncCount       *uint64 `json:"loss_of_dword_synchronization_count,omitempty"`
+	PhyResetProblemCount       *uint64 `json:"phy_reset_problem_count,omitempty"`
 }
 
 type SCSISASPhy struct {
@@ -331,19 +305,6 @@ type SCSISASPhy struct {
 
 type SCSISASPort struct {
 	Phy0 *SCSISASPhy `json:"phy_0,omitempty"`
-}
-
-type LocalTime struct {
-	TimeT    int64  `json:"time_t"`
-	Asctime  string `json:"asctime,omitempty"`
-	Asctime2 string `json:"string,omitempty"`
-}
-
-func (lt *LocalTime) GetAsctime() string {
-	if lt.Asctime != "" {
-		return lt.Asctime
-	}
-	return lt.Asctime2
 }
 
 // ============================================
@@ -363,7 +324,7 @@ type DeviceMeta struct {
 	SMARTAvailable                  bool    `json:"smart_available"`        // true if SMART is supported by the device
 	TotalCapacityBytes              int64   `json:"total_capacity_bytes"`
 	FirmwareVersion                 string  `json:"firmware_version"`
-	WWN                             string  `json:"wwn"`
+	WWN                             string  `json:"wwn,omitempty"`
 	ATAMinTemperatureCelsius        *int    `json:"ata_min_temperature_celsius,omitempty"`
 	ATAMaxTemperatureCelsius        *int    `json:"ata_max_temperature_celsius,omitempty"`
 	SSDTBWWarranty                  *int64  `json:"ssd_tbw_warranty,omitempty"`
@@ -388,7 +349,8 @@ type DeviceMeta struct {
 // MetricsSchemaVersion and update the schema on both sides in the same
 // release.
 type DeviceMetrics struct {
-	DeviceHash string `json:"DeviceHash,omitempty"`
+	DeviceHash   string `json:"DeviceHash,omitempty"`
+	TimestampUTC string `json:"TimestampUTC,omitempty"`
 
 	// Universal metrics
 	PowerOnHours        *int     `json:"PowerOnHours,omitempty"`
@@ -453,8 +415,11 @@ func DetectProtocol(output *SmartctlOutput) (string, error) {
 	case strings.Contains(protocol, "nvme"):
 		return "nvme", nil
 	case strings.Contains(protocol, "scsi") || strings.Contains(protocol, "sas"):
-		if output.RotationRate != nil && *output.RotationRate > 0 {
-			return "scsi_hdd", nil
+		if output.RotationRate != nil {
+			if *output.RotationRate > 0 {
+				return "scsi_hdd", nil
+			}
+			return "scsi_ssd", nil
 		}
 		if output.SCSIPctUsedEndurance != nil && *output.SCSIPctUsedEndurance >= 0 {
 			return "scsi_ssd", nil
@@ -506,6 +471,30 @@ func GetParser(protocol string) (ProtocolParser, error) {
 	}
 }
 
+// parseBaseMeta populates metadata fields common to all protocols.
+func parseBaseMeta(output *SmartctlOutput, protocol, vendor string) *DeviceMeta {
+	info := &DeviceMeta{
+		SerialNumber:    output.SerialNumber,
+		ModelName:       output.ModelName,
+		Vendor:          vendor,
+		Protocol:        protocol,
+		FirmwareVersion: output.FirmwareVersion,
+		DeviceHash:      ComputeDeviceHash(output, ""),
+		SMARTStatus:     ComputeSmartStatus(output),
+		SMARTEnabled:    output.SMARTSupport != nil && output.SMARTSupport.Enabled,
+		SMARTAvailable:  output.SMARTSupport != nil && output.SMARTSupport.Available,
+	}
+	if output.UserCapacity != nil {
+		info.TotalCapacityBytes = output.UserCapacity.Bytes
+	}
+	if output.WWN != nil {
+		info.WWN = formatWWN(output.WWN)
+	} else if output.LogicalUnitID != "" {
+		info.WWN = output.LogicalUnitID
+	}
+	return info
+}
+
 // ============================================
 // 5. NVME PARSER
 // ============================================
@@ -513,36 +502,16 @@ func GetParser(protocol string) (ProtocolParser, error) {
 type NVMEParser struct{}
 
 func (p *NVMEParser) ParseMeta(output *SmartctlOutput) (*DeviceMeta, error) {
-	info := &DeviceMeta{
-		SerialNumber:    output.SerialNumber,
-		ModelName:       output.ModelName,
-		Vendor:          "",
-		Protocol:        "nvme",
-		FirmwareVersion: output.FirmwareVersion,
-	}
-
-	if output.UserCapacity != nil {
-		info.TotalCapacityBytes = output.UserCapacity.Bytes
-	}
-
-	info.SMARTStatus = ComputeSmartStatus(output)
-	info.SMARTEnabled = output.SMARTSupport != nil && output.SMARTSupport.Enabled
-	info.SMARTAvailable = output.SMARTSupport != nil && output.SMARTSupport.Available
-
-	info.DeviceHash = generateDeviceHash(output, "")
-
-	if output.WWN != nil {
-		info.WWN = formatWWN(output.WWN)
-	}
+	info := parseBaseMeta(output, "nvme", "")
 
 	health := output.NVMESMARTHealth
 	if health != nil {
 		spareThreshold := health.AvailableSpareThreshold
 		info.NVMEAvailableSpareThreshold = &spareThreshold
 
-		if health.PercentageUsed > 0 {
-			totalWritten := int64(health.DataUnitsWritten) * 512000
-			tbw := totalWritten * 100 / int64(health.PercentageUsed)
+		if health.PercentageUsed > 0 && health.DataUnitsWritten > 0 {
+			totalWritten := float64(health.DataUnitsWritten) * 512000.0
+			tbw := int64(totalWritten / (float64(health.PercentageUsed) / 100.0))
 			info.SSDTBWWarranty = &tbw
 		}
 	}
@@ -558,6 +527,15 @@ func (p *NVMEParser) ParseMeta(output *SmartctlOutput) (*DeviceMeta, error) {
 		crit := output.NVMeCompositeTempThresh.Critical
 		info.NVMEWarnCompTempThreshold = &warn
 		info.NVMECriticalCompTempThreshold = &crit
+	} else if output.Temperature != nil {
+		if output.Temperature.OpLimitMax > 0 {
+			warn := output.Temperature.OpLimitMax
+			info.NVMEWarnCompTempThreshold = &warn
+		}
+		if output.Temperature.CriticalLimitMax > 0 {
+			crit := output.Temperature.CriticalLimitMax
+			info.NVMECriticalCompTempThreshold = &crit
+		}
 	}
 
 	if output.NVMePCIVendor != nil {
@@ -581,7 +559,7 @@ func (p *NVMEParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, error
 	}
 
 	metrics := &DeviceMetrics{
-		DeviceHash: generateDeviceHash(output, ""),
+		DeviceHash: ComputeDeviceHash(output, ""),
 	}
 
 	// Universal metrics
@@ -649,33 +627,6 @@ func (p *NVMEParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, error
 
 type ATASSDParser struct{}
 
-// parseATABaseMeta builds the metadata shared by SATA SSD and HDD parsers.
-func parseATABaseMeta(output *SmartctlOutput, protocol string) *DeviceMeta {
-	info := &DeviceMeta{
-		SerialNumber:    output.SerialNumber,
-		ModelName:       output.ModelName,
-		Vendor:          "",
-		Protocol:        protocol,
-		FirmwareVersion: output.FirmwareVersion,
-	}
-
-	if output.UserCapacity != nil {
-		info.TotalCapacityBytes = output.UserCapacity.Bytes
-	}
-
-	info.DeviceHash = generateDeviceHash(output, "")
-
-	if output.WWN != nil {
-		info.WWN = formatWWN(output.WWN)
-	}
-
-	info.SMARTStatus = ComputeSmartStatus(output)
-	info.SMARTEnabled = output.SMARTSupport != nil && output.SMARTSupport.Enabled
-	info.SMARTAvailable = output.SMARTSupport != nil && output.SMARTSupport.Available
-
-	return info
-}
-
 func ataAttributes(output *SmartctlOutput) map[int]*ATASMARTAttribute {
 	if output.ATASMARTAttributes == nil {
 		return nil
@@ -684,7 +635,7 @@ func ataAttributes(output *SmartctlOutput) map[int]*ATASMARTAttribute {
 }
 
 func (p *ATASSDParser) ParseMeta(output *SmartctlOutput) (*DeviceMeta, error) {
-	info := parseATABaseMeta(output, "ata_ssd")
+	info := parseBaseMeta(output, "ata_ssd", "")
 	info.SSDTBWWarranty = estimateSSDTBWWarranty(output)
 	extractATATempMinMax(ataAttributes(output), info)
 	return info, nil
@@ -692,19 +643,18 @@ func (p *ATASSDParser) ParseMeta(output *SmartctlOutput) (*DeviceMeta, error) {
 
 func extractTemperatureFromAttr(v *ATASMARTAttribute) int {
 	rawStr := strings.TrimSpace(v.Raw.String)
-	if idx := strings.IndexByte(rawStr, ' '); idx > 0 {
-		if parsed, err := strconv.Atoi(rawStr[:idx]); err == nil && parsed > 0 && parsed <= 100 {
+	if fields := strings.Fields(rawStr); len(fields) > 0 {
+		if parsed, err := strconv.Atoi(fields[0]); err == nil && parsed > 0 && parsed <= 150 {
 			return parsed
 		}
 	}
-	if rawVal, err := strconv.Atoi(rawStr); err == nil && rawVal > 0 && rawVal <= 100 {
-		return rawVal
-	}
-	if v.Value > 0 && v.Value <= 100 {
-		return v.Value
-	}
-	if v.Raw.Value > 0 && v.Raw.Value <= 100 {
-		return int(v.Raw.Value)
+	// ATA SMART temperature attributes pack current temperature in the lowest
+	// byte (with min/max in higher bytes). Never return normalized v.Value,
+	// which is inverted (100 - temp) on many vendors.
+	if v.Raw.Value > 0 {
+		if lowByte := int(v.Raw.Value & 0xFF); lowByte > 0 && lowByte <= 150 {
+			return lowByte
+		}
 	}
 	return 0
 }
@@ -716,7 +666,7 @@ func (p *ATASSDParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, err
 
 	attrs := buildAttributeMap(output.ATASMARTAttributes.Table)
 	metrics := &DeviceMetrics{
-		DeviceHash: generateDeviceHash(output, ""),
+		DeviceHash: ComputeDeviceHash(output, ""),
 	}
 
 	parseUniversalATAMetrics(metrics, attrs, output)
@@ -730,7 +680,7 @@ func (p *ATASSDParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, err
 type ATAHDDParser struct{}
 
 func (p *ATAHDDParser) ParseMeta(output *SmartctlOutput) (*DeviceMeta, error) {
-	info := parseATABaseMeta(output, "ata_hdd")
+	info := parseBaseMeta(output, "ata_hdd", "")
 
 	attrs := ataAttributes(output)
 	if output.RotationRate != nil {
@@ -756,7 +706,7 @@ func (p *ATAHDDParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, err
 
 	attrs := buildAttributeMap(output.ATASMARTAttributes.Table)
 	metrics := &DeviceMetrics{
-		DeviceHash: generateDeviceHash(output, ""),
+		DeviceHash: ComputeDeviceHash(output, ""),
 	}
 
 	// Same universal metrics parsing as SSD...
@@ -783,40 +733,60 @@ func (p *ATAHDDParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, err
 	return metrics, nil
 }
 
+func extractATABytesWritten(attrs map[int]*ATASMARTAttribute, output *SmartctlOutput) (int64, bool) {
+	if v := attrs[241]; v != nil {
+		return v.Raw.Value * ataBytesPerLBA(output), true
+	}
+	if v := attrs[175]; v != nil && isHostWriteCounter(v) {
+		return v.Raw.Value * 1024 * 1024, true
+	}
+	return 0, false
+}
+
+func extractATAWearPct(attrs map[int]*ATASMARTAttribute) (float64, bool) {
+	for _, id := range []int{177, 233, 173, 231} {
+		if v := attrs[id]; v != nil && v.Value > 0 && v.Value <= 100 {
+			return 100.0 - float64(v.Value), true
+		}
+	}
+	return 0, false
+}
+
 func parseUniversalATAMetrics(metrics *DeviceMetrics, attrs map[int]*ATASMARTAttribute, output *SmartctlOutput) {
-	if v := attrs[9]; v != nil {
+	if output.PowerOnTime != nil && (output.PowerOnTime.Hours > 0 || attrs[9] == nil || attrs[9].Raw.Value == 0) {
+		hours := output.PowerOnTime.Hours
+		metrics.PowerOnHours = &hours
+	} else if v := attrs[9]; v != nil {
 		hours := int(v.Raw.Value)
 		metrics.PowerOnHours = &hours
 	}
 
-	if v := attrs[12]; v != nil {
+	if output.PowerCycleCount != nil {
+		cycles := *output.PowerCycleCount
+		metrics.PowerCycles = &cycles
+	} else if v := attrs[12]; v != nil {
 		cycles := int(v.Raw.Value)
 		metrics.PowerCycles = &cycles
 	}
 
-	if v := attrs[194]; v != nil {
-		temp := extractTemperatureFromAttr(v)
-		if temp > 0 {
-			metrics.TemperatureCelsius = &temp
-		}
-	} else if v := attrs[190]; v != nil {
-		temp := extractTemperatureFromAttr(v)
-		if temp > 0 {
-			metrics.TemperatureCelsius = &temp
-		}
-	}
-	if metrics.TemperatureCelsius == nil && output.Temperature != nil {
+	// Prefer smartctl's normalized top-level temperature, falling back to
+	// attributes 194 and 190 in order.
+	if output.Temperature != nil && output.Temperature.Current > 0 && output.Temperature.Current <= 150 {
 		temp := output.Temperature.Current
-		if temp > 0 && temp <= 100 {
-			metrics.TemperatureCelsius = &temp
+		metrics.TemperatureCelsius = &temp
+	}
+	if metrics.TemperatureCelsius == nil {
+		for _, id := range []int{194, 190} {
+			if v := attrs[id]; v != nil {
+				if temp := extractTemperatureFromAttr(v); temp > 0 {
+					metrics.TemperatureCelsius = &temp
+					break
+				}
+			}
 		}
 	}
 
-	if v := attrs[241]; v != nil {
-		written := v.Raw.Value * ataBytesPerLBA(output)
-		metrics.TotalBytesWritten = &written
-	} else if v := attrs[175]; v != nil && isHostWriteCounter(v) {
-		written := v.Raw.Value * 1024 * 1024
+	if written, ok := extractATABytesWritten(attrs, output); ok {
 		metrics.TotalBytesWritten = &written
 	}
 
@@ -828,21 +798,8 @@ func parseUniversalATAMetrics(metrics *DeviceMetrics, attrs map[int]*ATASMARTAtt
 		metrics.TotalBytesRead = &read
 	}
 
-	if v := attrs[177]; v != nil {
-		wear := 100.0 - float64(v.Value)
-		if v.Value <= 100 {
-			metrics.WearLevelPct = &wear
-		}
-	} else if v := attrs[233]; v != nil {
-		wear := 100.0 - float64(v.Value)
-		if v.Value <= 100 {
-			metrics.WearLevelPct = &wear
-		}
-	} else if v := attrs[173]; v != nil {
-		wear := 100.0 - float64(v.Value)
-		if v.Value <= 100 {
-			metrics.WearLevelPct = &wear
-		}
+	if wear, ok := extractATAWearPct(attrs); ok {
+		metrics.WearLevelPct = &wear
 	}
 
 	if v := attrs[232]; v != nil {
@@ -858,7 +815,7 @@ func parseUniversalATAMetrics(metrics *DeviceMetrics, attrs map[int]*ATASMARTAtt
 	if v := attrs[192]; v != nil {
 		shutdowns := int(v.Raw.Value)
 		metrics.UnsafeShutdownCount = &shutdowns
-	} else if v := attrs[174]; v != nil && v.Name == "Power-Off_Retract_Count" {
+	} else if v := attrs[174]; v != nil && (v.Name == "Power-Off_Retract_Count" || v.Name == "Unexpected_Power_Loss" || v.Name == "Unexpect_Power_Loss_Ct") {
 		shutdowns := int(v.Raw.Value)
 		metrics.UnsafeShutdownCount = &shutdowns
 	}
@@ -878,7 +835,11 @@ func parseUniversalATAMetrics(metrics *DeviceMetrics, attrs map[int]*ATASMARTAtt
 		metrics.ATAReportedUncorrect = &uncorrect
 	}
 	if v := attrs[188]; v != nil {
-		timeout := int(v.Raw.Value)
+		rawVal := v.Raw.Value
+		if meta, ok := thresholds.AtaMetadata[188]; ok && meta.Transform != nil {
+			rawVal = meta.Transform(int64(v.Value), v.Raw.Value, v.Raw.String)
+		}
+		timeout := int(rawVal)
 		metrics.ATACommandTimeout = &timeout
 	}
 	if v := attrs[197]; v != nil {
@@ -896,29 +857,7 @@ func parseUniversalATAMetrics(metrics *DeviceMetrics, attrs map[int]*ATASMARTAtt
 // ============================================
 
 func parseSCSIBaseStaticInfo(output *SmartctlOutput, protocol string) *DeviceMeta {
-	info := &DeviceMeta{
-		SerialNumber:    output.SerialNumber,
-		ModelName:       output.ModelName,
-		Vendor:          output.SCSIVendor,
-		Protocol:        protocol,
-		FirmwareVersion: output.FirmwareVersion,
-	}
-
-	if output.UserCapacity != nil {
-		info.TotalCapacityBytes = output.UserCapacity.Bytes
-	}
-
-	info.DeviceHash = generateDeviceHash(output, "")
-
-	if output.WWN != nil {
-		info.WWN = formatWWN(output.WWN)
-	} else if output.LogicalUnitID != "" {
-		info.WWN = output.LogicalUnitID
-	}
-
-	info.SMARTStatus = ComputeSmartStatus(output)
-	info.SMARTEnabled = output.SMARTSupport != nil && output.SMARTSupport.Enabled
-	info.SMARTAvailable = output.SMARTSupport != nil && output.SMARTSupport.Available
+	info := parseBaseMeta(output, protocol, output.SCSIVendor)
 
 	if output.SCSIStartStop != nil {
 		if output.SCSIStartStop.YearOfManufacture != "" && output.SCSIStartStop.WeekOfManufacture != "" {
@@ -927,7 +866,7 @@ func parseSCSIBaseStaticInfo(output *SmartctlOutput, protocol string) *DeviceMet
 		}
 	}
 
-	if output.SCSITemperature != nil {
+	if output.SCSITemperature != nil && output.SCSITemperature.DriveTrip > 0 {
 		tripTemp := output.SCSITemperature.DriveTrip
 		info.SCSIDriveTripTemperature = &tripTemp
 	} else if output.Temperature != nil && output.Temperature.DriveTrip > 0 {
@@ -955,15 +894,13 @@ func parseSCSIMetrics(metrics *DeviceMetrics, output *SmartctlOutput) {
 		metrics.PowerCycles = output.SCSIStartStop.AccumulatedStartStopCycles
 	}
 
-	if output.SCSIEnvironmentalReports != nil {
+	if output.SCSIEnvironmentalReports != nil && output.SCSIEnvironmentalReports.Temperature1.Current > 0 {
 		temp := output.SCSIEnvironmentalReports.Temperature1.Current
-		if temp > 0 {
-			metrics.TemperatureCelsius = &temp
-		}
-	} else if output.SCSITemperature != nil {
+		metrics.TemperatureCelsius = &temp
+	} else if output.SCSITemperature != nil && output.SCSITemperature.Current > 0 {
 		temp := output.SCSITemperature.Current
 		metrics.TemperatureCelsius = &temp
-	} else if output.Temperature != nil {
+	} else if output.Temperature != nil && output.Temperature.Current > 0 {
 		temp := output.Temperature.Current
 		metrics.TemperatureCelsius = &temp
 	}
@@ -988,6 +925,9 @@ func parseSCSIMetrics(metrics *DeviceMetrics, output *SmartctlOutput) {
 
 	if output.SCSIProtocolPort != nil {
 		addTransportErrors(metrics, output.SCSIProtocolPort.InvalidDwordCount)
+		addTransportErrors(metrics, output.SCSIProtocolPort.RunningDisparityErrorCount)
+		addTransportErrors(metrics, output.SCSIProtocolPort.LossOfDwordSyncCount)
+		addTransportErrors(metrics, output.SCSIProtocolPort.PhyResetProblemCount)
 	}
 	for _, port := range []*SCSISASPort{output.SCSISASPort0, output.SCSISASPort1} {
 		if port == nil || port.Phy0 == nil {
@@ -1034,7 +974,7 @@ func (p *SCSIHDDParser) ParseMeta(output *SmartctlOutput) (*DeviceMeta, error) {
 
 func (p *SCSIHDDParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, error) {
 	metrics := &DeviceMetrics{
-		DeviceHash: generateDeviceHash(output, ""),
+		DeviceHash: ComputeDeviceHash(output, ""),
 	}
 
 	parseSCSIMetrics(metrics, output)
@@ -1088,7 +1028,7 @@ func estimateSCSISSDBW(output *SmartctlOutput) *int64 {
 
 func (p *SCSISSDParser) ParseMetrics(output *SmartctlOutput) (*DeviceMetrics, error) {
 	metrics := &DeviceMetrics{
-		DeviceHash: generateDeviceHash(output, ""),
+		DeviceHash: ComputeDeviceHash(output, ""),
 	}
 
 	parseSCSIMetrics(metrics, output)
@@ -1128,15 +1068,15 @@ func isHostReadCounter(v *ATASMARTAttribute) bool {
 		strings.Contains(n, "Total_LBAs_Read") || strings.Contains(n, "Lifetime_Reads")
 }
 
-func generateDeviceHash(output *SmartctlOutput, wwnFallback string) string {
-	identity := output.SerialNumber
+func ComputeDeviceHash(output *SmartctlOutput, wwnFallback string) string {
+	identity := strings.TrimSpace(output.SerialNumber)
 	if identity == "" || identity == "000000000000" {
 		if output.WWN != nil {
 			identity = formatWWN(output.WWN)
-		} else if wwnFallback != "" {
-			identity = wwnFallback
 		} else if output.LogicalUnitID != "" {
 			identity = output.LogicalUnitID
+		} else if wwnFallback != "" {
+			identity = wwnFallback
 		}
 	}
 	if identity == "" {
@@ -1146,10 +1086,6 @@ func generateDeviceHash(output *SmartctlOutput, wwnFallback string) string {
 	input := fmt.Sprintf("%s|%s", identity, model)
 	hash := md5.Sum([]byte(input))
 	return fmt.Sprintf("%x", hash)
-}
-
-func ComputeDeviceHash(output *SmartctlOutput, wwnFallback string) string {
-	return generateDeviceHash(output, wwnFallback)
 }
 
 func formatWWN(wwn *WWNInfo) string {
@@ -1172,52 +1108,33 @@ func estimateSSDTBWWarranty(output *SmartctlOutput) *int64 {
 		return nil
 	}
 	attrs := buildAttributeMap(output.ATASMARTAttributes.Table)
+	totalWritten, hasWritten := extractATABytesWritten(attrs, output)
+	wearPct, hasWear := extractATAWearPct(attrs)
 
-	var totalWritten int64
-	if v := attrs[241]; v != nil {
-		totalWritten = v.Raw.Value * ataBytesPerLBA(output)
-	} else if v := attrs[175]; v != nil && isHostWriteCounter(v) {
-		totalWritten = v.Raw.Value * 1024 * 1024
-	}
-
-	var wearPct float64
-	if v := attrs[177]; v != nil && v.Value > 0 && v.Value <= 100 {
-		wearPct = 100.0 - float64(v.Value)
-	} else if v := attrs[233]; v != nil && v.Value > 0 && v.Value <= 100 {
-		wearPct = 100.0 - float64(v.Value)
-	} else if v := attrs[173]; v != nil && v.Value > 0 && v.Value <= 100 {
-		wearPct = 100.0 - float64(v.Value)
-	}
-
-	if totalWritten > 0 && wearPct > 0 {
+	if hasWritten && totalWritten > 0 && hasWear && wearPct > 0 {
 		tbw := int64(float64(totalWritten) / (wearPct / 100.0))
 		return &tbw
 	}
 	return nil
 }
 
-var tempMinMaxRe = regexp.MustCompile(`Min/Max\s+(\d+)/(\d+)`)
+var tempMinMaxRe = regexp.MustCompile(`Min/Max\s+(-?\d+)/(-?\d+)`)
 
 func extractATATempMinMax(attrs map[int]*ATASMARTAttribute, info *DeviceMeta) {
-	if info.ATAMinTemperatureCelsius != nil && info.ATAMaxTemperatureCelsius != nil {
-		return
-	}
-	var rawStr string
-	if v := attrs[194]; v != nil {
-		rawStr = v.Raw.String
-	} else if v := attrs[190]; v != nil {
-		rawStr = v.Raw.String
-	}
-	if rawStr == "" {
-		return
-	}
-	matches := tempMinMaxRe.FindStringSubmatch(rawStr)
-	if len(matches) == 3 {
-		if min, err := strconv.Atoi(matches[1]); err == nil {
-			info.ATAMinTemperatureCelsius = &min
+	for _, id := range []int{194, 190} {
+		v := attrs[id]
+		if v == nil || v.Raw.String == "" {
+			continue
 		}
-		if max, err := strconv.Atoi(matches[2]); err == nil {
-			info.ATAMaxTemperatureCelsius = &max
+		matches := tempMinMaxRe.FindStringSubmatch(v.Raw.String)
+		if len(matches) == 3 {
+			if min, err := strconv.Atoi(matches[1]); err == nil {
+				info.ATAMinTemperatureCelsius = &min
+			}
+			if max, err := strconv.Atoi(matches[2]); err == nil {
+				info.ATAMaxTemperatureCelsius = &max
+			}
+			return
 		}
 	}
 }
@@ -1293,8 +1210,8 @@ func computeNvmeThresholds(output *SmartctlOutput) (map[string]thresholds.SmartA
 		AvailableSpare:            health.AvailableSpare,
 		AvailableSpareThreshold:   health.AvailableSpareThreshold,
 		PercentageUsed:            health.PercentageUsed,
-		MediaErrors:               int(health.MediaAndDataIntegrityErrors),
-		NumErrLogEntries:          int(health.ErrorInformationLogEntries),
+		MediaErrors:               int64(health.MediaAndDataIntegrityErrors),
+		NumErrLogEntries:          int64(health.ErrorInformationLogEntries),
 	}
 
 	return thresholds.ComputeNvmeAttributeStatuses(input)
@@ -1309,40 +1226,16 @@ func computeScsiThresholds(output *SmartctlOutput) (map[string]thresholds.SmartA
 
 	if output.SCSIErrorCounters != nil {
 		if output.SCSIErrorCounters.Read != nil {
-			if output.SCSIErrorCounters.Read.ErrorsCorrectedByEccFast != nil {
-				input.ReadErrorsCorrectedByEccFast = int64(*output.SCSIErrorCounters.Read.ErrorsCorrectedByEccFast)
-			}
-			if output.SCSIErrorCounters.Read.ErrorsCorrectedByEccDelayed != nil {
-				input.ReadErrorsCorrectedByEccDelayed = int64(*output.SCSIErrorCounters.Read.ErrorsCorrectedByEccDelayed)
-			}
 			if output.SCSIErrorCounters.Read.ErrorsCorrectedByRereadsRewrites != nil {
 				input.ReadErrorsCorrectedByRereads = int64(*output.SCSIErrorCounters.Read.ErrorsCorrectedByRereadsRewrites)
-			}
-			if output.SCSIErrorCounters.Read.TotalErrorsCorrected != nil {
-				input.ReadTotalErrorsCorrected = int64(*output.SCSIErrorCounters.Read.TotalErrorsCorrected)
-			}
-			if output.SCSIErrorCounters.Read.CorrectionAlgorithmInvocations != nil {
-				input.ReadCorrectionAlgorithmInvocations = int64(*output.SCSIErrorCounters.Read.CorrectionAlgorithmInvocations)
 			}
 			if output.SCSIErrorCounters.Read.TotalUncorrectedErrors != nil {
 				input.ReadTotalUncorrectedErrors = int64(*output.SCSIErrorCounters.Read.TotalUncorrectedErrors)
 			}
 		}
 		if output.SCSIErrorCounters.Write != nil {
-			if output.SCSIErrorCounters.Write.ErrorsCorrectedByEccFast != nil {
-				input.WriteErrorsCorrectedByEccFast = int64(*output.SCSIErrorCounters.Write.ErrorsCorrectedByEccFast)
-			}
-			if output.SCSIErrorCounters.Write.ErrorsCorrectedByEccDelayed != nil {
-				input.WriteErrorsCorrectedByEccDelayed = int64(*output.SCSIErrorCounters.Write.ErrorsCorrectedByEccDelayed)
-			}
 			if output.SCSIErrorCounters.Write.ErrorsCorrectedByRereadsRewrites != nil {
 				input.WriteErrorsCorrectedByRereads = int64(*output.SCSIErrorCounters.Write.ErrorsCorrectedByRereadsRewrites)
-			}
-			if output.SCSIErrorCounters.Write.TotalErrorsCorrected != nil {
-				input.WriteTotalErrorsCorrected = int64(*output.SCSIErrorCounters.Write.TotalErrorsCorrected)
-			}
-			if output.SCSIErrorCounters.Write.CorrectionAlgorithmInvocations != nil {
-				input.WriteCorrectionAlgorithmInvocations = int64(*output.SCSIErrorCounters.Write.CorrectionAlgorithmInvocations)
 			}
 			if output.SCSIErrorCounters.Write.TotalUncorrectedErrors != nil {
 				input.WriteTotalUncorrectedErrors = int64(*output.SCSIErrorCounters.Write.TotalUncorrectedErrors)

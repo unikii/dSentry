@@ -4,7 +4,7 @@ import { EventItem } from "@/components/EventItem";
 import { EventNoteDialog } from "@/components/EventNoteDialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { unwrap } from "@/lib/api";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { toastError } from "@/lib/toast";
 

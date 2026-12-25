@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { unwrap } from "@/lib/api";
 import { toastError } from "@/lib/toast";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { usePagedList } from "@/lib/use-paged-list";
 
 export function EventsPage() {
@@ -38,11 +38,21 @@ export function EventsPage() {
     if (targets.length === 0) return;
     setAckingAll(true);
     try {
-      await Promise.all(targets.map((e) => unwrap(actEvent({ path: { event_id: e.id } }))));
+      const results = await Promise.allSettled(
+        targets.map((e) => unwrap(actEvent({ path: { event_id: e.id } }))),
+      );
       const now = new Date().toISOString();
-      targets.forEach((e) => patchItem({ ...e, act_at: now }));
-    } catch (err) {
-      toastError(err, t("events.failedAckAll"));
+      let firstError: unknown = null;
+      results.forEach((res, idx) => {
+        if (res.status === "fulfilled") {
+          patchItem({ ...targets[idx], act_at: now });
+        } else if (firstError === null) {
+          firstError = res.reason;
+        }
+      });
+      if (firstError !== null) {
+        toastError(firstError, t("events.failedAckAll"));
+      }
     } finally {
       setAckingAll(false);
       // Reload even after a partial failure so the list reflects whichever
@@ -58,7 +68,7 @@ export function EventsPage() {
         description={
           loading
             ? t("common.loading")
-            : `${t("events.count", { total })}${unread > 0 ? t("events.unread", { count: unread }) : ""}`
+            : `${t("events.count", { total, count: total })}${unread > 0 ? t("events.unread", { count: unread }) : ""}`
         }
       >
         <RefreshButton onRefresh={() => reload(true)} disabled={loading} label={t("events.refresh")} />

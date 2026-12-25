@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { oauthCallback, type LoginResponse } from "@/client";
+import { oauthCallback } from "@/client";
 import { LogoMark } from "@/components/Logo";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { useAuth } from "@/context/use-auth";
+import { useAuth } from "@/context/auth-context";
 import { unwrap } from "@/lib/api";
 
 export function OAuthCallbackPage() {
@@ -23,6 +23,12 @@ export function OAuthCallbackPage() {
     if (started.current) return;
     started.current = true;
 
+    const oauthError = params.get("error");
+    if (oauthError) {
+      setError(params.get("error_description") || oauthError);
+      return;
+    }
+
     const code = params.get("code");
     const state = params.get("state");
     const p = provider ?? "";
@@ -32,21 +38,28 @@ export function OAuthCallbackPage() {
       return;
     }
 
+    let cancelled = false;
     const redirectUri = `${globalThis.location.origin}/oauth/callback/${p}`;
 
-    unwrap<LoginResponse>(
+    unwrap(
       oauthCallback({
         path: { provider: p },
         query: { code, state, redirect_uri: redirectUri },
       }),
     )
       .then((res) => {
+        if (cancelled) return;
         signIn(res.token, res.user);
         navigate("/devices", { replace: true });
       })
       .catch((e) => {
+        if (cancelled) return;
         setError(e instanceof Error ? e.message : tStatic("oauth.failed"));
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [params, provider, signIn, navigate]);
 
   return (

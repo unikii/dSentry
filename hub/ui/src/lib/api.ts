@@ -64,7 +64,11 @@ export type SdkResult<Envelope = unknown> = Promise<{
  * spec/backend mismatch surfaces as a compile error at the call site.
  */
 export type PayloadOf<Envelope> =
-  Envelope extends { payload?: infer P | null } ? NonNullable<P> : never;
+  Envelope extends { payload?: infer P | null }
+    ? [unknown] extends [P]
+      ? unknown
+      : NonNullable<P>
+    : never;
 
 interface EnvelopeShape {
   status: number;
@@ -97,8 +101,12 @@ export async function unwrap<T>(p: SdkResult): Promise<PayloadOf<T> | T> {
   const body = (data ?? error) as EnvelopeShape | undefined;
 
   if (response?.status === 401) {
-    globalThis.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    globalThis.dispatchEvent?.(new CustomEvent(UNAUTHORIZED_EVENT));
     throw new ApiError(body?.message || "Unauthorized", body?.status ?? 1, body?.notify ?? false, 401);
+  }
+
+  if (!response && error instanceof Error) {
+    throw new ApiError(error.message || "Network error", 1);
   }
 
   if (!body || typeof body.status !== "number") {

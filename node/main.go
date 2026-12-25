@@ -5,12 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/unikii/dsentry/node/api"
-	"github.com/unikii/dsentry/node/config"
-	"github.com/unikii/dsentry/node/logutil"
-	"github.com/unikii/dsentry/node/loop"
-	"github.com/unikii/dsentry/node/scanner"
-	smartctl "github.com/unikii/dsentry/node/smartctl"
 	"log"
 	"net"
 	"net/url"
@@ -19,9 +13,16 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/unikii/dsentry/node/api"
+	"github.com/unikii/dsentry/node/config"
+	"github.com/unikii/dsentry/node/logutil"
+	"github.com/unikii/dsentry/node/loop"
+	"github.com/unikii/dsentry/node/scanner"
+	"github.com/unikii/dsentry/node/smartctl"
 	"github.com/unikii/dsentry/node/types"
 )
 
@@ -47,7 +48,7 @@ func exitCode(err error) int {
 	switch {
 	case err == nil:
 		return 0
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, context.Canceled):
 		// Normal shutdown path (SIGINT/SIGTERM).
 		return 0
 	case errors.Is(err, loop.ErrFatal):
@@ -74,16 +75,25 @@ func run() error {
 	registerOnly := flag.Bool("register", false, "Register the node with the hub and exit")
 	flag.Parse()
 
+	versionDisplay := "v" + strings.TrimPrefix(Version, "v")
 	if *version {
-		fmt.Printf("dsnode v%s\n", Version)
+		fmt.Printf("dsnode %s\n", versionDisplay)
 		return nil
 	}
 
-	log.Printf("dsnode v%s starting", Version)
+	log.Printf("dsnode %s starting", versionDisplay)
 	log.Printf("Config: %s", *configPathFlag)
 
-	if err := config.GenerateDefault(*configPathFlag); err != nil {
-		log.Printf("Warning: could not generate default config: %v", err)
+	configExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			configExplicit = true
+		}
+	})
+	if !configExplicit {
+		if err := config.GenerateDefault(*configPathFlag); err != nil {
+			log.Printf("Warning: could not generate default config: %v", err)
+		}
 	}
 
 	cfg, err := config.Load(*configPathFlag)
@@ -114,8 +124,12 @@ func run() error {
 	if *apiEndpoint == "" && state.ApiEndpoint != "" {
 		*apiEndpoint = state.ApiEndpoint
 	}
+	*pushKey = strings.TrimSpace(*pushKey)
+	if *pushKey == "" {
+		*pushKey = strings.TrimSpace(os.Getenv("DSENTRY_PUSH_KEY"))
+	}
 	if *pushKey == "" && state.PushKey != "" {
-		*pushKey = state.PushKey
+		*pushKey = strings.TrimSpace(state.PushKey)
 	}
 
 	// Trailing slashes must not turn into double-slash request paths, and
@@ -125,18 +139,24 @@ func run() error {
 	if *apiEndpoint == "" {
 		return errors.New("API endpoint is required. Use -api-endpoint flag or ensure dsnode.json has api_endpoint set")
 	}
+	parsedEndpoint, err := url.Parse(*apiEndpoint)
+	if err != nil || (parsedEndpoint.Scheme != "http" && parsedEndpoint.Scheme != "https") || parsedEndpoint.Host == "" {
+		return fmt.Errorf("invalid API endpoint %q: must be an http:// or https:// URL with a host", *apiEndpoint)
+	}
 	if *pushKey == "" {
-		return errors.New("push key is required. Use -push-key flag or ensure dsnode.json has push_key set")
+		return errors.New("push key is required. Use -push-key flag, DSENTRY_PUSH_KEY env var, or ensure dsnode.json has push_key set")
 	}
 
 	log.Printf("API: %s", *apiEndpoint)
 
-	if u, err := url.Parse(*apiEndpoint); err == nil {
-		if addrs, err := net.LookupHost(u.Hostname()); err == nil {
-			log.Printf("Resolved %s -> %v", u.Hostname(), addrs)
+	if logutil.Verbose {
+		dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if addrs, err := net.DefaultResolver.LookupHost(dnsCtx, parsedEndpoint.Hostname()); err == nil {
+			logutil.Debugf("Resolved %s -> %v", parsedEndpoint.Hostname(), addrs)
 		} else {
-			log.Printf("Warning: DNS lookup for %s failed: %v", u.Hostname(), err)
+			logutil.Debugf("Warning: DNS lookup for %s failed: %v", parsedEndpoint.Hostname(), err)
 		}
+		dnsCancel()
 	}
 
 	hostname := smartctl.GetHostname()
@@ -197,8 +217,12 @@ func run() error {
 				return fmt.Errorf("%w: register node: %v", loop.ErrFatal, err)
 			}
 			// The installer runs with -register and must terminate with an
-			// error instead of hanging forever when the hub is unreachable.
+			// error instead of hanging forever when the hub is unreachable or
+			// rejects the request.
 			if *registerOnly {
+				if code := api.HTTPStatus(err); code == 400 || code == 404 || code == 422 {
+					return fmt.Errorf("register node: %w", err)
+				}
 				attempts++
 				if attempts >= 5 {
 					return fmt.Errorf("register node: %w", err)
@@ -208,6 +232,11 @@ func run() error {
 			if err := sleepCtx(ctx, 30*time.Second); err != nil {
 				return err
 			}
+		}
+		if state.NodeID != 0 && state.NodeID != resp.Payload.NodeID {
+			log.Printf("Node ID changed (%d -> %d) — clearing cached devices and outbox", state.NodeID, resp.Payload.NodeID)
+			state.Devices = make(map[string]types.DeviceState)
+			state.Outbox = nil
 		}
 		state.NodeID = resp.Payload.NodeID
 		state.PushKey = *pushKey

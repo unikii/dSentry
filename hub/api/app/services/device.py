@@ -1,56 +1,47 @@
 import asyncio
 import base64
 import json
-import logging
+import math
 import re
-import subprocess
-import sys
-from pathlib import Path
 from typing import Any
 
+import brotli
 from aiosqlite import Connection
 
+from app.constants import (
+    MAX_DEVICE_EVENTS_LIMIT,
+    MAX_KEYWORD_TOKENS,
+    SQLITE_INT64_MAX,
+    SQLITE_INT64_MIN,
+)
+from app.database import resolve_schema_file
 from app.metrics import _build_line_protocol
-from app.utils import paginate_offset, sort_direction, stringify_timestamps
-
-logger = logging.getLogger("dsentry.device")
-
+from app.utils import escape_like, paginate_offset, sort_direction, stringify_timestamps
 
 # The decompressed view is capped to avoid decompression bombs.
 MAX_DECOMPRESSED_SIZE = 5 * 1024 * 1024
 
 _SCHEMA: dict | None = None
-
-_SAFE_VALUE_RE = re.compile(r'^[a-zA-Z0-9_\-:\.\+\s]+$')
-
-
-def _escape_like(s: str) -> str:
-    """Escape LIKE wildcards so keyword tags match literally."""
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+_METRIC_META_BY_NAME: dict[str, dict] | None = None
 
 
 def _load_metrics_schema() -> dict:
-    global _SCHEMA
+    global _SCHEMA, _METRIC_META_BY_NAME
     if _SCHEMA is not None:
         return _SCHEMA
-    here = Path(__file__).resolve()
-    candidates: list[Path] = [
-        Path("schemas/metrics_schema.json"),
-        Path.cwd() / "schemas" / "metrics_schema.json",
-        Path("/hub/schemas/metrics_schema.json"),
-    ]
-    candidates.extend(p / "schemas" / "metrics_schema.json" for p in here.parents)
-    for p in candidates:
-        try:
-            if p.exists():
-                with open(p) as f:
-                    _SCHEMA = json.load(f)
-                return _SCHEMA
-        except OSError:
-            continue
-    raise FileNotFoundError(
-        "metrics_schema.json not found. Searched paths: " + ", ".join(str(p) for p in candidates)
-    )
+    schema_path = resolve_schema_file("metrics_schema.json")
+    try:
+        with schema_path.open() as f:
+            _SCHEMA = json.load(f)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"metrics_schema.json not found at {schema_path}"
+        ) from exc
+    _METRIC_META_BY_NAME = {
+        f["name"]: f
+        for f in _SCHEMA["measurements"]["device_metric"]["fields"]
+    }
+    return _SCHEMA
 
 
 def get_metric_fields() -> list[dict]:
@@ -59,10 +50,10 @@ def get_metric_fields() -> list[dict]:
 
 
 def _metric_meta(name: str) -> dict | None:
-    for f in get_metric_fields():
-        if f["name"] == name:
-            return f
-    return None
+    if _METRIC_META_BY_NAME is None:
+        _load_metrics_schema()
+    assert _METRIC_META_BY_NAME is not None
+    return _METRIC_META_BY_NAME.get(name)
 
 
 THRESHOLD_META_FIELD = "smart_threshold_status"
@@ -99,19 +90,35 @@ def _map_device_type(raw: str | None) -> str:
     return "nvme"
 
 
-def _coerce_str(val: Any) -> str | None:
-    if isinstance(val, str) and len(val) <= 100:
+def _coerce_str(val: Any, max_len: int = 100) -> str | None:
+    if isinstance(val, str) and len(val) <= max_len:
         return val
     return None
 
 
 def _coerce_int(val: Any) -> int | None:
+    result: int | None = None
     if isinstance(val, bool):
-        return int(val)
-    if isinstance(val, int):
+        result = int(val)
+    elif isinstance(val, int):
+        result = val
+    elif isinstance(val, float) and math.isfinite(val) and val.is_integer():
+        result = int(val)
+    if result is not None and SQLITE_INT64_MIN <= result <= SQLITE_INT64_MAX:
+        return result
+    return None
+
+
+def _coerce_ext_scalar(val: Any) -> str | int | float | bool | None:
+    """Validate device_ext values from untrusted node payloads (scalars only)."""
+    if isinstance(val, bool):
         return val
-    if isinstance(val, float) and val.is_integer():
-        return int(val)
+    if isinstance(val, int):
+        return val if SQLITE_INT64_MIN <= val <= SQLITE_INT64_MAX else None
+    if isinstance(val, float):
+        return val if math.isfinite(val) else None
+    if isinstance(val, str):
+        return val if len(val) <= 200 else None
     return None
 
 
@@ -140,11 +147,11 @@ def meta_to_common(meta: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def meta_to_device_ext(meta: dict[str, Any] | None) -> dict[str, Any] | None:
-    if meta is None:
+    if not isinstance(meta, dict):
         return None
     ext: dict[str, Any] = {}
     for go_field, ext_key in DEVICE_EXT_MAP.items():
-        val = meta.get(go_field)
+        val = _coerce_ext_scalar(meta.get(go_field))
         if val is not None:
             ext[ext_key] = val
     return ext if ext else None
@@ -169,8 +176,8 @@ async def register_devices(
     if device_hashes:
         placeholders = ", ".join("?" for _ in device_hashes)
         cursor = await db.execute(
-            f'''SELECT id, device_hash, meta_hash, archived FROM device
-            WHERE device_hash IN ({placeholders}) AND user_id = ?''',
+            f"SELECT id, device_hash, meta_hash, archived FROM device "
+            f"WHERE device_hash IN ({placeholders}) AND user_id = ?",
             (*device_hashes, user_id),
         )
         rows = await cursor.fetchall()
@@ -193,8 +200,11 @@ async def register_devices(
         initial_metrics = dev.get("initial_metrics")
 
         existing = existing_map.get(device_hash)
+        is_archived = bool(existing["archived"]) if existing else False
 
-        if existing and not existing["archived"]:
+        if existing:
+            # Preserve the user's archive flag even on re-registration; refresh
+            # metadata so unarchiving later shows current drive info.
             device_id = existing["id"]
             if existing["meta_hash"] != meta_hash:
                 if meta:
@@ -204,39 +214,18 @@ async def register_devices(
                         "UPDATE device SET meta_hash = ? WHERE id = ?",
                         (meta_hash, device_id),
                     )
-            results.append({
-                "device_hash": device_hash,
-                "device_id": device_id,
-            })
-        elif existing and existing["archived"]:
-            # Keep the user's archive decision: a node re-registering its
-            # devices after a state loss must not silently unhide them.
-            # Metadata is still refreshed so unarchiving later shows current
-            # data.
-            device_id = existing["id"]
-            if existing["meta_hash"] != meta_hash:
-                if meta:
-                    await _update_device_meta(db, device_id, meta, meta_hash)
-                else:
-                    await db.execute(
-                        "UPDATE device SET meta_hash = ? WHERE id = ?",
-                        (meta_hash, device_id),
-                    )
-            results.append({
-                "device_hash": device_hash,
-                "device_id": device_id,
-            })
         else:
             device_id = await _insert_device(
                 db, user_id, device_hash, meta_hash, meta
             )
-            results.append({
-                "device_hash": device_hash,
-                "device_id": device_id,
-            })
 
-        if initial_metrics and isinstance(initial_metrics, dict):
-            line = _metrics_to_line_protocol(device_id, user_id, initial_metrics)
+        results.append({
+            "device_hash": device_hash,
+            "device_id": device_id,
+        })
+
+        if not is_archived and initial_metrics and isinstance(initial_metrics, dict):
+            line = _metrics_to_line_protocol(device_id, initial_metrics)
             if line:
                 metric_lines.append(line)
 
@@ -362,8 +351,8 @@ async def list_devices(
                 device_ids = []
 
         if device_ids:
-            conds = ["d.id = ?" for _ in device_ids]
-            conditions.append(f"({' OR '.join(conds)})")
+            placeholders = ", ".join("?" for _ in device_ids)
+            conditions.append(f"d.id IN ({placeholders})")
             params.extend(device_ids)
         else:
             # An unknown node or a node that has not pushed devices yet must
@@ -375,15 +364,13 @@ async def list_devices(
         params.append(device_type)
 
     if keyword:
-        # Keyword covers model name and tags. Tags are a JSON array of strings:
-        # match each element via json_each (all tags are stored as UTF-8 JSON,
-        # see update_device_tags).
-        # Split on whitespace/commas (incl. full-width，and、) so multi-tag
-        # searches like "prod db" or "prod,db" match devices having every
-        # token in either column.
-        tokens = [t for t in re.split(r"[\s,，、]+", keyword.strip()) if t]
+        # Keyword covers model name and tags (JSON array of UTF-8 strings).
+        # Cap token count to prevent SQLite query-complexity abuse.
+        tokens = [
+            t for t in re.split(r"[\s,，、]+", keyword.strip()) if t
+        ][:MAX_KEYWORD_TOKENS]
         for tok in tokens:
-            kw = f"%{_escape_like(tok)}%"
+            kw = f"%{escape_like(tok)}%"
             conditions.append(
                 "(d.model_name LIKE ? ESCAPE '\\' OR EXISTS ("
                 "SELECT 1 FROM json_each(CASE WHEN json_valid(d.tags) THEN d.tags ELSE '[]' END) "
@@ -430,30 +417,33 @@ async def device_owned(db: Connection, device_id: int, user_id: int) -> bool:
     return await cursor.fetchone() is not None
 
 
-async def update_device_tags(
+async def update_device(
     db: Connection,
     device_id: int,
     user_id: int,
-    tags: list[str],
+    *,
+    tags: list[str] | None = None,
+    clear_last_event: bool = False,
 ) -> dict | None:
-    # UTF-8 JSON: raw non-ASCII chars, never backslash-u escapes.
-    tags_json = json.dumps(tags, ensure_ascii=False)
-    # Archived devices remain editable by their owner; the UI shows the tag
-    # editor for them and tags are useful when deciding whether to unarchive.
+    """Update device tags and/or clear last_event_at in a single query."""
+    sets: list[str] = []
+    args: list[Any] = []
+    if tags is not None:
+        sets.append("tags = ?")
+        args.append(json.dumps(tags, ensure_ascii=False))
+    if clear_last_event:
+        sets.append("last_event_at = NULL")
+    if not sets:
+        return await get_device(db, device_id, user_id)
+
+    args.extend([device_id, user_id])
     cursor = await db.execute(
-        "UPDATE device SET tags = ? WHERE id = ? AND user_id = ? RETURNING *",
-        (tags_json, device_id, user_id),
+        f"UPDATE device SET {', '.join(sets)} WHERE id = ? AND user_id = ? RETURNING *",
+        args,
     )
     row = await cursor.fetchone()
     await db.commit()
     return dict(row) if row else None
-
-
-async def clear_device_last_event(db: Connection, device_id: int, user_id: int) -> None:
-    await db.execute(
-        "UPDATE device SET last_event_at = NULL WHERE id = ? AND user_id = ?",
-        (device_id, user_id),
-    )
 
 
 async def delete_device(db: Connection, device_id: int, user_id: int) -> bool:
@@ -473,16 +463,15 @@ async def delete_device(db: Connection, device_id: int, user_id: int) -> bool:
 
 def _metrics_to_line_protocol(
     device_id: int,
-    user_id: int,
     metrics: dict[str, Any],
     ts_s: int | None = None,
 ) -> str:
     fields: dict[str, object] = {}
     for f in get_metric_fields():
         val = metrics.get(f["go_field"])
-        # Every schema field is numeric; silently drop anything else so a
+        # Every schema field is numeric (not bool); drop anything else so a
         # malformed (or malicious) node value cannot poison the batch write.
-        if isinstance(val, bool) or isinstance(val, (int, float)):
+        if not isinstance(val, bool) and isinstance(val, (int, float)):
             fields[f["name"]] = val
 
     return _build_line_protocol(
@@ -498,14 +487,14 @@ async def push_metas(
     user_id: int,
     metas: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    hashes = [m.get("device_hash", "") for m in metas if m.get("device_hash")]
+    hashes = list(dict.fromkeys(m.get("device_hash", "") for m in metas if m.get("device_hash")))
     if not hashes:
         return [{"device_hash": m.get("device_hash", ""), "updated": False} for m in metas]
 
     placeholders = ", ".join("?" for _ in hashes)
     cursor = await db.execute(
-        f'''SELECT id, device_hash, meta_hash FROM device
-        WHERE device_hash IN ({placeholders}) AND user_id = ? AND archived = 0''',
+        f"SELECT id, device_hash, meta_hash FROM device "
+        f"WHERE device_hash IN ({placeholders}) AND user_id = ? AND archived = 0",
         (*hashes, user_id),
     )
     rows = await cursor.fetchall()
@@ -537,6 +526,7 @@ async def push_metas(
                 "UPDATE device SET meta_hash = ? WHERE id = ?",
                 (meta_hash, dev["id"]),
             )
+        dev["meta_hash"] = meta_hash
 
         results.append({"device_hash": device_hash, "updated": True})
 
@@ -547,15 +537,34 @@ async def any_device_hash_known(
     db: Connection, user_id: int, hashes: list[str]
 ) -> bool:
     """Whether any of the hashes belongs to this user (archived included)."""
-    if not hashes:
+    unique = list(dict.fromkeys(h for h in hashes if h))
+    if not unique:
         return False
-    placeholders = ", ".join("?" for _ in hashes)
+    placeholders = ", ".join("?" for _ in unique)
     cursor = await db.execute(
         f"SELECT 1 FROM device WHERE device_hash IN ({placeholders}) "
         f"AND user_id = ? LIMIT 1",
-        (*hashes, user_id),
+        (*unique, user_id),
     )
     return await cursor.fetchone() is not None
+
+
+async def insert_device_raw(
+    db: Connection,
+    device_id: int,
+    raw_data: bytes,
+    collected_at: str | None = None,
+) -> None:
+    if collected_at:
+        await db.execute(
+            "INSERT INTO device_raw (device_id, raw_output, add_at) VALUES (?, ?, ?)",
+            (device_id, raw_data, collected_at),
+        )
+    else:
+        await db.execute(
+            "INSERT INTO device_raw (device_id, raw_output) VALUES (?, ?)",
+            (device_id, raw_data),
+        )
 
 
 async def push_raws(
@@ -563,10 +572,10 @@ async def push_raws(
     user_id: int,
     raws: dict[int, bytes],
     timestamps: dict[int, str] | None = None,
-) -> None:
+) -> int:
     device_ids = list(raws.keys())
     if not device_ids:
-        return
+        return 0
 
     placeholders = ", ".join("?" for _ in device_ids)
     cursor = await db.execute(
@@ -577,24 +586,13 @@ async def push_raws(
     rows = await cursor.fetchall()
     valid_ids = {r["id"] for r in rows}
 
+    inserted = 0
     for device_id, raw_data in raws.items():
         if device_id not in valid_ids:
             continue
-        collected_at = (timestamps or {}).get(device_id)
-        if collected_at:
-            await db.execute(
-                "INSERT INTO device_raw (device_id, raw_output, add_at) VALUES (?, ?, ?)",
-                (device_id, raw_data, collected_at),
-            )
-        else:
-            await db.execute(
-                "INSERT INTO device_raw (device_id, raw_output) VALUES (?, ?)",
-                (device_id, raw_data),
-            )
-
-
-def _format_raw_list_row(row: dict) -> dict:
-    return stringify_timestamps(dict(row), "add_at")
+        await insert_device_raw(db, device_id, raw_data, (timestamps or {}).get(device_id))
+        inserted += 1
+    return inserted
 
 
 _ALLOWED_SORT_COLUMNS = {
@@ -603,57 +601,48 @@ _ALLOWED_SORT_COLUMNS = {
 }
 
 
-# Runs in a separate interpreter so a decompression bomb can only exhaust the
-# child's address space. The child checks the output after every input chunk
-# and exits non-zero as soon as the limit is crossed. On POSIX, RLIMIT_AS is
-# lowered before brotli is imported; the web process itself never allocates
-# attacker-controlled output.
-_DECOMPRESS_SCRIPT = r"""
-import sys
-
-limit = int(sys.argv[1])
-try:
-    import resource
-    cap = limit + 64 * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
-except Exception:
-    pass
-
-import brotli
-
-data = sys.stdin.buffer.read()
-out = bytearray()
-decoder = brotli.Decompressor()
-for offset in range(0, len(data), 4096):
-    out.extend(decoder.process(data[offset:offset + 4096]))
-    if len(out) > limit:
-        sys.exit(3)
-if not decoder.is_finished():
-    sys.exit(3)
-sys.stdout.buffer.write(out)
-"""
-
-
 def _decompress_bounded(raw: bytes, limit: int) -> bytes | None:
-    """Decompress brotli data without exceeding the caller's size budget."""
+    """Decompress brotli data in-process with a strict output byte budget.
+
+    Uses brotli's native `output_buffer_limit` so a decompression bomb can
+    never allocate more than `limit` bytes, without spawning a Python
+    subprocess per request. Returns `None` when the output exceeds `limit`;
+    raises `brotli.error` on corrupt/non-brotli input.
+    """
     if not raw:
         return b""
 
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", _DECOMPRESS_SCRIPT, str(limit)],
-            input=raw,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=15,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-    if proc.returncode != 0 or len(proc.stdout) > limit:
-        return None
-    return proc.stdout
+    decoder = brotli.Decompressor()
+    out = bytearray()
+    chunk_size = 4096
+    for offset in range(0, len(raw), chunk_size):
+        chunk = raw[offset:offset + chunk_size]
+        budget = limit - len(out) + 1
+        piece = decoder.process(chunk, output_buffer_limit=min(65536, budget))
+        out.extend(piece)
+        if len(out) > limit:
+            return None
+        while not decoder.can_accept_more_data():
+            budget = limit - len(out) + 1
+            if budget <= 0:
+                return None
+            piece = decoder.process(b"", output_buffer_limit=min(65536, budget))
+            out.extend(piece)
+            if len(out) > limit:
+                return None
+            if not piece:
+                break
+    while not decoder.is_finished():
+        budget = limit - len(out) + 1
+        if budget <= 0:
+            return None
+        piece = decoder.process(b"", output_buffer_limit=min(65536, budget))
+        if not piece:
+            raise brotli.error("Truncated brotli stream")
+        out.extend(piece)
+        if len(out) > limit:
+            return None
+    return bytes(out)
 
 
 def _format_raw_row(row: dict) -> dict:
@@ -668,9 +657,7 @@ def _format_raw_row(row: dict) -> dict:
                 d["raw_output"] = decompressed.decode("utf-8")
         except Exception:
             d["raw_output"] = base64.b64encode(raw).decode()
-    if d.get("add_at"):
-        d["add_at"] = str(d["add_at"])
-    return d
+    return stringify_timestamps(d, "add_at")
 
 
 async def get_device_raws(
@@ -690,8 +677,7 @@ async def get_device_raws(
         # The UI sends date-only values; include the whole end day rather than
         # silently dropping everything after midnight. datetime() parses both
         # storage formats (SQLite defaults use a space, node-supplied values
-        # arrive as ISO-8601 with a T and offset) instead of comparing the raw
-        # strings lexicographically.
+        # arrive as ISO-8601 with a T and offset).
         conditions.append("datetime(add_at) >= datetime(?)")
         params.append(f"{start} 00:00:00" if len(start) == 10 else start)
     if end:
@@ -706,7 +692,7 @@ async def get_device_raws(
     )
 
     rows = await cursor.fetchall()
-    return [_format_raw_list_row(dict(r)) for r in rows]
+    return [stringify_timestamps(dict(r), "add_at") for r in rows]
 
 
 async def get_device_raw(
@@ -745,8 +731,8 @@ async def get_device_events(
         "FROM events e "
         "LEFT JOIN device d ON e.device_id = d.id "
         "WHERE e.device_id = ? AND e.user_id = ? "
-        "ORDER BY datetime(e.add_at) DESC, e.id DESC",
-        (device_id, user_id),
+        "ORDER BY datetime(e.add_at) DESC, e.id DESC LIMIT ?",
+        (device_id, user_id, MAX_DEVICE_EVENTS_LIMIT),
     )
 
     rows = await cursor.fetchall()

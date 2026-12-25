@@ -1,4 +1,4 @@
-import { dictionaries, en, getCurrentLocale, translate, type Locale, type Vars } from "@/i18n";
+import { getCurrentLocale, tStatic, type Locale } from "@/i18n";
 
 function locale(): Locale {
   return getCurrentLocale();
@@ -17,11 +17,24 @@ type TimeKey =
   | "time.unitMonth"
   | "time.unitYear";
 
-/** Relative-time fragment in the active locale, with English fallback. */
-function timeWord(key: TimeKey, vars?: Vars): string {
-  return (
-    translate(dictionaries[locale()], key, vars) ?? translate(en, key, vars) ?? key
-  );
+/** Default hub push interval in minutes (matches backend global_push_interval). */
+export const DEFAULT_PUSH_INTERVAL_MIN = 30;
+const OFFLINE_GRACE_MIN = 5;
+
+/** Minutes without a metrics push before a node is considered offline. */
+export function nodeOfflineMinutes(pushIntervalMinutes?: number | null): number {
+  return (pushIntervalMinutes ?? DEFAULT_PUSH_INTERVAL_MIN) + OFFLINE_GRACE_MIN;
+}
+
+/** True when a node has never pushed or its last push is older than the offline threshold. */
+export function isNodeOffline(
+  lastMetricsPush?: string | null,
+  pushIntervalMinutes?: number | null,
+  now = Date.now(),
+): boolean {
+  const last = parseUTC(lastMetricsPush);
+  if (!last) return true;
+  return now - last.getTime() > nodeOfflineMinutes(pushIntervalMinutes) * 60_000;
 }
 
 /** SQLite datetimes are UTC ("YYYY-MM-DD HH:MM:SS"); parse them correctly. */
@@ -53,12 +66,12 @@ export function formatDate(ts?: string | null): string {
 
 export function formatRelative(ts?: string | null): string {
   const d = parseUTC(ts);
-  if (!d) return timeWord("time.never");
+  if (!d) return tStatic("time.never");
   const diff = Date.now() - d.getTime();
   const abs = Math.abs(diff);
   const past = diff >= 0;
   const mins = Math.floor(abs / 60_000);
-  if (mins < 1) return timeWord("time.justNow");
+  if (mins < 1) return tStatic("time.justNow");
 
   let value: number;
   let unitKey: TimeKey;
@@ -90,41 +103,39 @@ export function formatRelative(ts?: string | null): string {
 
   // Affix placement differs per language ("5m ago" vs "5分钟前" vs
   // "hace 5 min"), so each locale owns its assembly pattern.
-  return timeWord(past ? "time.patternPast" : "time.patternFuture", {
+  return tStatic(past ? "time.patternPast" : "time.patternFuture", {
     v: value,
-    u: timeWord(unitKey, { count: value }),
-    a: timeWord(past ? "time.pastAffix" : "time.futureAffix"),
+    u: tStatic(unitKey, { count: value }),
+    a: tStatic(past ? "time.pastAffix" : "time.futureAffix"),
   });
 }
 
-export function formatBytes(bytes?: number | null, digits = 1): string {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "—";
+const BINARY_UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"] as const;
+const SI_UNITS = ["B", "KB", "MB", "GB", "TB", "PB", "EB"] as const;
+
+function formatByteUnits(bytes: number | null | undefined, base: number, units: readonly string[], digits: number): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "—";
   if (bytes === 0) return "0 B";
-  const k = 1024;
-  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-  const i = Math.min(Math.floor(Math.log(Math.abs(bytes)) / Math.log(k)), units.length - 1);
-  const v = bytes / k ** i;
-  const fixed = v >= 100 || i === 0 || Number.isInteger(v) ? 0 : digits;
-  return `${v.toFixed(fixed)} ${units[i]}`;
+  const idx = Math.max(0, Math.min(Math.floor(Math.log(Math.abs(bytes)) / Math.log(base)), units.length - 1));
+  const v = bytes / base ** idx;
+  const fixed = Math.abs(v) >= 100 || idx === 0 || Number.isInteger(v) ? 0 : digits;
+  return `${v.toFixed(fixed)} ${units[idx]}`;
+}
+
+export function formatBytes(bytes?: number | null, digits = 1): string {
+  return formatByteUnits(bytes, 1024, BINARY_UNITS, digits);
 }
 
 export function formatSiBytes(bytes?: number | null, digits = 1): string {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return "—";
-  if (bytes === 0) return "0 B";
-  const k = 1000;
-  const units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
-  const i = Math.min(Math.floor(Math.log(Math.abs(bytes)) / Math.log(k)), units.length - 1);
-  const v = bytes / k ** i;
-  const fixed = v >= 100 || i === 0 || Number.isInteger(v) ? 0 : digits;
-  return `${v.toFixed(fixed)} ${units[i]}`;
+  return formatByteUnits(bytes, 1000, SI_UNITS, digits);
 }
 
 export function formatSpeed(bytesPerSec?: number | null): string {
-  if (bytesPerSec === null || bytesPerSec === undefined) return "—";
+  if (bytesPerSec === null || bytesPerSec === undefined || !Number.isFinite(bytesPerSec)) return "—";
   return `${formatBytes(bytesPerSec)}/s`;
 }
 
 export function formatNumber(n?: number | null): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   return n.toLocaleString(locale());
 }

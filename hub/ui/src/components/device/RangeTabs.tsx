@@ -1,6 +1,5 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useLanguage } from "@/context/use-lang";
-import type { MessageKey } from "@/context/lang-context";
+import { useLanguage, type MessageKey } from "@/context/lang-context";
 import type { ChartRange } from "@/lib/metrics";
 
 const DEFAULT_RANGES: { value: ChartRange; labelKey: MessageKey }[] = [

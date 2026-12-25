@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
-	"runtime"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/unikii/dsentry/node/config"
 	"github.com/unikii/dsentry/node/logutil"
-	smartctl "github.com/unikii/dsentry/node/smartctl"
+	"github.com/unikii/dsentry/node/smartctl"
 )
 
 type Scanner struct {
@@ -23,6 +23,7 @@ type ScannedDevice struct {
 	DeviceName string
 	DeviceType string
 	RawOutput  []byte
+	Parsed     *smartctl.ParsedOutput
 	Meta       *smartctl.DeviceMeta
 	MetaHash   string
 	DeviceHash string
@@ -35,15 +36,12 @@ func New(cfg *config.Config) *Scanner {
 const smartctlTimeout = 120 * time.Second
 
 type ScanDevice struct {
-	Name     string `json:"name"`
-	InfoName string `json:"info_name"`
-	Type     string `json:"type"`
-	Protocol string `json:"protocol"`
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 type ScanResult struct {
-	JSONFormatVersion []int        `json:"json_format_version"`
-	Devices           []ScanDevice `json:"devices"`
+	Devices []ScanDevice `json:"devices"`
 }
 
 func (s *Scanner) RunSmartctlScanContext(parent context.Context) ([]ScannedDevice, error) {
@@ -70,18 +68,25 @@ func (s *Scanner) RunSmartctlScanContext(parent context.Context) ([]ScannedDevic
 	}
 
 	devices := groupScannedDevices(scanResult, s.Config.Devices)
-
-	if runtime.GOOS == "darwin" {
-		devices = s.resolveDarwinIOServiceDevices(parent, devices)
-	}
+	devices = s.resolveDarwinIOServiceDevices(parent, devices)
 
 	return devices, nil
 }
 
 func (s *Scanner) PopulateDeviceInfoContext(parent context.Context, devices []ScannedDevice) ([]ScannedDevice, error) {
+	waitDur := time.Duration(s.Config.Commands.SmartctlWait) * time.Second
 	for i := range devices {
 		if err := parent.Err(); err != nil {
 			return devices, err
+		}
+		if i > 0 && waitDur > 0 {
+			timer := time.NewTimer(waitDur)
+			select {
+			case <-parent.Done():
+				timer.Stop()
+				return devices, parent.Err()
+			case <-timer.C:
+			}
 		}
 		d := &devices[i]
 
@@ -92,39 +97,33 @@ func (s *Scanner) PopulateDeviceInfoContext(parent context.Context, devices []Sc
 		}
 		d.RawOutput = rawOutput
 
-		var output smartctl.SmartctlOutput
-		if err := json.Unmarshal(rawOutput, &output); err != nil {
-			log.Printf("Warning: skipping %s: parsing SMART JSON failed: %v", d.DeviceName, err)
+		parsed, err := smartctl.ParseOutput(rawOutput)
+		if err != nil {
+			log.Printf("Warning: skipping %s: parsing SMART output failed: %v", d.DeviceName, err)
 			continue
 		}
-		output.Normalize()
+		output := parsed.Output
 
 		if output.ModelName == "" && output.SerialNumber == "" {
 			log.Printf("Warning: skipping %s: SMART output has no identifying information", d.DeviceName)
 			continue
 		}
 
-		wwnFallback := s.wwnFallback(d.DeviceName)
-		if wwnFallback == "" && (output.SerialNumber == "" || output.SerialNumber == "000000000000") && output.WWN == nil && output.LogicalUnitID == "" {
+		// Do not use host-side sysfs WWID fallback for multi-disk RAID controller
+		// types: all drives behind /dev/bus/0 or /dev/sda share one controller path.
+		wwnFallback := ""
+		if !isMultiDiskRAIDType(d.DeviceType) {
+			wwnFallback = s.wwnFallback(d.DeviceName)
+		}
+		serial := strings.TrimSpace(output.SerialNumber)
+		if wwnFallback == "" && (serial == "" || serial == "000000000000") && output.WWN == nil && output.LogicalUnitID == "" {
 			// Firmware exposed no serial, WWN, or logical unit identifier.
-			// Scope the path fallback to this host so two machines with the
-			// same disk layout don't register the same hash as one device.
-			wwnFallback = fallbackDeviceIdentity(smartctl.GetHostname(), d.DeviceName)
+			// Scope the path fallback to this host (and RAID slot/type) so two
+			// drives without serials do not collide on one hash.
+			wwnFallback = fallbackDeviceIdentity(smartctl.GetHostname(), d.DeviceName, d.DeviceType)
 		}
 
-		protocol, err := smartctl.DetectProtocol(&output)
-		if err != nil {
-			log.Printf("Warning: skipping %s: SMART protocol detection failed: %v", d.DeviceName, err)
-			continue
-		}
-
-		parser, err := smartctl.GetParser(protocol)
-		if err != nil {
-			log.Printf("Warning: skipping %s: no parser for protocol %s: %v", d.DeviceName, protocol, err)
-			continue
-		}
-
-		meta, err := parser.ParseMeta(&output)
+		meta, err := parsed.Parser.ParseMeta(output)
 		if err != nil {
 			log.Printf("Warning: skipping %s: SMART metadata parse failed: %v", d.DeviceName, err)
 			continue
@@ -132,8 +131,9 @@ func (s *Scanner) PopulateDeviceInfoContext(parent context.Context, devices []Sc
 
 		meta.DeviceName = d.DeviceName
 
+		d.Parsed = parsed
 		d.Meta = meta
-		d.DeviceHash = smartctl.ComputeDeviceHash(&output, wwnFallback)
+		d.DeviceHash = smartctl.ComputeDeviceHash(output, wwnFallback)
 		meta.DeviceHash = d.DeviceHash
 		d.MetaHash = smartctl.ComputeMetaHash(meta)
 		logutil.Debugf("Device metadata: name=%q, protocol=%s, model=%q, serial_present=%v, capacity_bytes=%d, device_hash=%s, meta_hash=%s",
@@ -146,9 +146,38 @@ func (s *Scanner) PopulateDeviceInfoContext(parent context.Context, devices []Sc
 	return devices, nil
 }
 
+func fullDevicePath(deviceName string) string {
+	if strings.HasPrefix(deviceName, "/") || strings.HasPrefix(deviceName, "IOService:") {
+		return deviceName
+	}
+	return DevicePrefix() + deviceName
+}
+
+func isMultiDiskRAIDType(deviceType string) bool {
+	lower := strings.ToLower(deviceType)
+	return strings.Contains(lower, ",") ||
+		strings.Contains(lower, "megaraid") ||
+		strings.Contains(lower, "3ware") ||
+		strings.Contains(lower, "areca") ||
+		strings.Contains(lower, "cciss") ||
+		strings.Contains(lower, "aacraid") ||
+		strings.Contains(lower, "hpt")
+}
+
+func fallbackSmartctlArgs(fullName, deviceType string, includeJSON bool) []string {
+	args := []string{"-a"}
+	if includeJSON {
+		args = append(args, "--json")
+	}
+	if isMultiDiskRAIDType(deviceType) {
+		args = append(args, "--device", deviceType)
+	}
+	return append(args, fullName)
+}
+
 func (s *Scanner) RunSmartctlXallContext(parent context.Context, deviceName, deviceType string) ([]byte, error) {
 	bin := s.Config.Commands.SmartctlBin
-	fullName := DevicePrefix() + deviceName
+	fullName := fullDevicePath(deviceName)
 	args, err := s.smartctlArgs(deviceName, deviceType, true)
 	if err != nil {
 		return nil, err
@@ -172,10 +201,10 @@ func (s *Scanner) RunSmartctlXallContext(parent context.Context, deviceName, dev
 		}
 	}
 
-	// fallback: retry with -a without explicit --device flag
+	// fallback: retry with -a (preserving --device for RAID controller slots)
 	ctx2, cancel2 := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel2()
-	fbCmd := exec.CommandContext(ctx2, bin, "-a", "--json", fullName)
+	fbCmd := exec.CommandContext(ctx2, bin, fallbackSmartctlArgs(fullName, deviceType, true)...)
 	output2, fbErr := fbCmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
@@ -197,7 +226,7 @@ func (s *Scanner) RunSmartctlXallContext(parent context.Context, deviceName, dev
 
 func (s *Scanner) RunSmartctlPlainContext(parent context.Context, deviceName, deviceType string) ([]byte, error) {
 	bin := s.Config.Commands.SmartctlBin
-	fullName := DevicePrefix() + deviceName
+	fullName := fullDevicePath(deviceName)
 	args, err := s.smartctlArgs(deviceName, deviceType, false)
 	if err != nil {
 		return nil, err
@@ -206,23 +235,23 @@ func (s *Scanner) RunSmartctlPlainContext(parent context.Context, deviceName, de
 	ctx, cancel := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	combined, primaryErr := cmd.CombinedOutput()
+	stdout, primaryErr := cmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
 	}
-	if len(combined) > 0 {
-		return combined, nil
+	if len(stdout) > 0 {
+		return stdout, nil
 	}
 
-	// fallback: -a without --device
+	// fallback: -a (preserving --device for RAID controller slots)
 	ctx2, cancel2 := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel2()
-	fbCmd := exec.CommandContext(ctx2, bin, "-a", fullName)
-	combined2, fbErr := fbCmd.CombinedOutput()
+	fbCmd := exec.CommandContext(ctx2, bin, fallbackSmartctlArgs(fullName, deviceType, false)...)
+	stdout2, fbErr := fbCmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
 	}
-	if len(combined2) == 0 {
+	if len(stdout2) == 0 {
 		if primaryErr != nil {
 			return nil, fmt.Errorf("smartctl failed for %s: %w (fallback -a also produced no output)", deviceName, primaryErr)
 		}
@@ -232,33 +261,56 @@ func (s *Scanner) RunSmartctlPlainContext(parent context.Context, deviceName, de
 		return nil, fmt.Errorf("smartctl plain produced no output for %s", deviceName)
 	}
 
-	return combined2, nil
+	return stdout2, nil
 }
 
 // smartctlArgs keeps JSON and plain-text collection on the same command path.
 // The configured arguments are shared; plain-text collection only removes JSON
-// flags before adding the device-specific arguments.
+// flags (including combined short flags like -xj) before adding device args.
 func (s *Scanner) smartctlArgs(deviceName, deviceType string, includeJSON bool) ([]string, error) {
-	fullName := DevicePrefix() + deviceName
+	fullName := fullDevicePath(deviceName)
 	args, err := splitCommandArgs(s.Config.GetCommandMetricsSmartArgs(fullName))
 	if err != nil {
 		return nil, fmt.Errorf("parse SMART arguments: %w", err)
 	}
 
 	if !includeJSON {
-		plainArgs := make([]string, 0, len(args))
-		for _, arg := range args {
-			if arg != "--json" && arg != "-j" && !strings.HasPrefix(arg, "--json=") {
-				plainArgs = append(plainArgs, arg)
-			}
-		}
-		args = plainArgs
+		args = stripJSONFlags(args)
 	}
 
 	if deviceType != "" && deviceType != "scsi" && deviceType != "ata" {
 		args = append(args, "--device", deviceType)
 	}
 	return append(args, fullName), nil
+}
+
+func stripJSONFlags(args []string) []string {
+	plainArgs := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--json" || arg == "-j" || strings.HasPrefix(arg, "--json=") {
+			continue
+		}
+		if len(arg) > 2 && arg[0] == '-' && arg[1] != '-' && strings.ContainsRune(arg[1:], 'j') {
+			trimmed := "-" + strings.ReplaceAll(arg[1:], "j", "")
+			if trimmed != "-" {
+				plainArgs = append(plainArgs, trimmed)
+			}
+			continue
+		}
+		plainArgs = append(plainArgs, arg)
+	}
+	return plainArgs
+}
+
+func trimDevicePrefix(path string) string {
+	prefix := DevicePrefix()
+	if prefix == "" {
+		return path
+	}
+	if len(path) >= len(prefix) && strings.EqualFold(path[:len(prefix)], prefix) {
+		return path[len(prefix):]
+	}
+	return path
 }
 
 // groupScannedDevices applies the configured device overrides to a scan
@@ -271,7 +323,7 @@ func groupScannedDevices(scanResult ScanResult, overrides []config.DeviceOverrid
 
 	for _, d := range scanResult.Devices {
 		devicePath := strings.ToLower(d.Name)
-		deviceName := strings.TrimPrefix(d.Name, DevicePrefix())
+		deviceName := trimDevicePrefix(d.Name)
 
 		grouped[devicePath] = append(grouped[devicePath], ScannedDevice{
 			DeviceName: deviceName,
@@ -287,11 +339,12 @@ func groupScannedDevices(scanResult ScanResult, overrides []config.DeviceOverrid
 			continue
 		}
 
+		displayName := trimDevicePrefix(override.Device)
 		if len(override.Type) > 0 {
-			var newGroup []ScannedDevice
+			newGroup := make([]ScannedDevice, 0, len(override.Type))
 			for _, dt := range override.Type {
 				newGroup = append(newGroup, ScannedDevice{
-					DeviceName: strings.TrimPrefix(overridePath, DevicePrefix()),
+					DeviceName: displayName,
 					DeviceType: dt,
 				})
 			}
@@ -299,25 +352,35 @@ func groupScannedDevices(scanResult ScanResult, overrides []config.DeviceOverrid
 		} else {
 			if _, exists := grouped[overridePath]; !exists {
 				grouped[overridePath] = []ScannedDevice{{
-					DeviceName: strings.TrimPrefix(overridePath, DevicePrefix()),
+					DeviceName: displayName,
 					DeviceType: "ata",
 				}}
 			}
 		}
 	}
 
+	keys := make([]string, 0, len(grouped))
+	for k := range grouped {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
 	var devices []ScannedDevice
-	for _, group := range grouped {
-		devices = append(devices, group...)
+	for _, k := range keys {
+		devices = append(devices, grouped[k]...)
 	}
 	return devices
 }
 
-// fallbackDeviceIdentity scopes a path-only disk identity to the host. It is
-// only used when SMART reports no serial, WWN, or logical unit identifier.
-func fallbackDeviceIdentity(hostname, deviceName string) string {
+// fallbackDeviceIdentity scopes a path-only disk identity to the host (and
+// RAID device type when applicable). It is only used when SMART reports no
+// serial, WWN, or logical unit identifier.
+func fallbackDeviceIdentity(hostname, deviceName, deviceType string) string {
 	host := strings.ToLower(strings.TrimSpace(hostname))
 	device := strings.ToLower(strings.TrimSpace(deviceName))
+	if isMultiDiskRAIDType(deviceType) {
+		device += ":" + strings.ToLower(strings.TrimSpace(deviceType))
+	}
 	if host == "" || host == "unknown" {
 		return device
 	}

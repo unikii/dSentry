@@ -2,7 +2,7 @@ import { AlertTriangle } from "lucide-react";
 import type { DeviceResponse } from "@/client";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { SMART_STATE_META, smartState, thresholdMeta } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 

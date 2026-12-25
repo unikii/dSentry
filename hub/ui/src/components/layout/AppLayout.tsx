@@ -12,12 +12,11 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import { useAuth } from "@/context/use-auth";
-import { usePrefs } from "@/context/use-prefs";
-import { useLanguage } from "@/context/use-lang";
-import { useEnvs } from "@/context/use-envs";
-import { useTheme } from "@/context/use-theme";
-import type { MessageKey } from "@/context/lang-context";
+import { useAuth } from "@/context/auth-context";
+import { usePrefs } from "@/context/prefs-context";
+import { useLanguage, type MessageKey } from "@/context/lang-context";
+import { useEnvs } from "@/context/envs-context";
+import { useTheme } from "@/context/theme-context";
 import { LogoMark } from "@/components/Logo";
 import { GithubIcon } from "@/components/GithubIcon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -220,7 +219,7 @@ function NavColumn() {
               <GithubIcon className="size-4" />
             </SidebarIconButton>
             <SidebarIconButton
-              label={resolved === "dark" ? t("login.toggleTheme") : t("login.toggleTheme")}
+              label={t("login.toggleTheme")}
               onClick={() => setTheme(resolved === "dark" ? "light" : "dark")}
             >
               {resolved === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}

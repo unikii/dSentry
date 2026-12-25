@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, useContext } from "react";
 import type { Locale } from "@/i18n/locales";
 import type { Messages } from "@/i18n/dictionaries";
 import type { Vars } from "@/i18n/translate";
@@ -17,3 +17,7 @@ export const LangContext = createContext<LangContextValue>({
   setLang: () => {},
   t: (key) => key,
 });
+
+export function useLanguage() {
+  return useContext(LangContext);
+}

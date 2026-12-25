@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Vendor matching for storage devices.
 
@@ -6,11 +5,6 @@ Matches a vendor name from device metadata using:
 1. Model name prefix/substring matching (ATA/SCSI/NVMe model strings)
 2. NVMe PCI vendor ID lookup
 3. Existing vendor field from smartctl (fallback)
-
-Usage:
-    from app.services.vendor_guess import guess_vendor
-
-    vendor = guess_vendor(device_meta_dict)
 """
 
 import json
@@ -23,6 +17,11 @@ _MODEL_PREFIXES: dict[str, str] = {}
 _NVME_PCI_VENDORS: dict[str, str] = {}
 _loaded = False
 
+# Substring matching requires at least 4 characters so short 2-3 char codes
+# like "st", "wd", "hp", "lsi" only match at the start of a model name
+# (prevents false positives like "Test Disk" -> "st" -> "Seagate").
+_MIN_SUBSTR_PREFIX_LEN = 4
+
 
 def _ensure_loaded() -> None:
     global _loaded
@@ -33,7 +32,12 @@ def _ensure_loaded() -> None:
         with open(_DEFAULT_PATH) as f:
             data = json.load(f)
         _MODEL_PREFIXES.update(data.get("model_prefixes", {}))
-        _NVME_PCI_VENDORS.update(data.get("nvme_pci_vendors", {}))
+        _NVME_PCI_VENDORS.update(
+            {
+                k.strip().lower(): v
+                for k, v in data.get("nvme_pci_vendors", {}).items()
+            }
+        )
     except FileNotFoundError:
         pass
 
@@ -54,7 +58,7 @@ def match_by_model(model_name: str | None) -> str | None:
         if m.startswith(prefix):
             if best_prefix is None or len(prefix) > best_prefix[0]:
                 best_prefix = (len(prefix), vendor)
-        elif prefix in m:
+        elif len(prefix) >= _MIN_SUBSTR_PREFIX_LEN and prefix in m:
             if best_substr is None or len(prefix) > best_substr[0]:
                 best_substr = (len(prefix), vendor)
 
@@ -66,7 +70,9 @@ def match_by_model(model_name: str | None) -> str | None:
 
 
 def match_by_nvme_pci(pci_vendor_id: str | None) -> str | None:
-    vid = (pci_vendor_id or "").strip()
+    vid = _normalize(pci_vendor_id)
+    if not vid:
+        return None
     return _NVME_PCI_VENDORS.get(vid)
 
 
@@ -80,17 +86,12 @@ def _extract_nvme_pci_vid(meta: dict) -> str | None:
             ext = None
     if isinstance(ext, dict):
         vid = ext.get("pci_vendor_id")
-        if vid:
-            return vid
-    if "nvme_pci_vendor_id" in meta:
-        vid_raw = meta.get("nvme_pci_vendor_id")
-        if vid_raw is not None:
-            return str(vid_raw)
-        return None
-    if "pci_vendor_id" in meta:
-        vid = meta.get("pci_vendor_id")
-        if vid is not None:
+        if vid is not None and str(vid).strip():
             return str(vid)
+    for key in ("nvme_pci_vendor_id", "pci_vendor_id"):
+        if key in meta:
+            vid_raw = meta.get(key)
+            return str(vid_raw) if vid_raw is not None else None
     return None
 
 

@@ -21,3 +21,14 @@ func TestSplitCommandArgsRejectsUnterminatedQuote(t *testing.T) {
 		t.Fatal("expected unterminated quote error")
 	}
 }
+
+func TestSplitCommandArgsWindowsPreservesBackslashes(t *testing.T) {
+	got, err := splitCommandArgsForOS(`--log C:\smart\out.txt --device "sat,auto"`, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--log", `C:\smart\out.txt`, "--device", "sat,auto"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("splitCommandArgsForOS() = %#v, want %#v", got, want)
+	}
+}

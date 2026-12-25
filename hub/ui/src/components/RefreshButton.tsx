@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useLanguage } from "@/context/lang-context";
 
 interface RefreshButtonProps {
   /** Silent reload, e.g. `() => reload(true)` from `usePagedList`. */
@@ -10,7 +11,9 @@ interface RefreshButtonProps {
 }
 
 /** Manual refresh button with a spinning state while the reload is in flight. */
-export function RefreshButton({ onRefresh, disabled, label = "Refresh" }: RefreshButtonProps) {
+export function RefreshButton({ onRefresh, disabled, label }: RefreshButtonProps) {
+  const { t } = useLanguage();
+  const resolvedLabel = label ?? t("common.refresh");
   const [refreshing, setRefreshing] = useState(false);
   const onClick = useCallback(() => {
     setRefreshing(true);
@@ -22,8 +25,8 @@ export function RefreshButton({ onRefresh, disabled, label = "Refresh" }: Refres
       size="icon"
       onClick={onClick}
       disabled={disabled || refreshing}
-      title={label}
-      aria-label={label}
+      title={resolvedLabel}
+      aria-label={resolvedLabel}
     >
       <RefreshCw className={refreshing ? "size-4 animate-spin" : "size-4"} />
     </Button>

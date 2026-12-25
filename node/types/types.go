@@ -56,10 +56,10 @@ type RegisterNodeResponse struct {
 }
 
 type DeviceRegistration struct {
-	DeviceHash     string      `json:"device_hash"`
-	MetaHash       string      `json:"meta_hash"`
-	DeviceMeta     interface{} `json:"device_meta"`
-	InitialMetrics interface{} `json:"initial_metrics,omitempty"`
+	DeviceHash     string `json:"device_hash"`
+	MetaHash       string `json:"meta_hash"`
+	DeviceMeta     any    `json:"device_meta"`
+	InitialMetrics any    `json:"initial_metrics,omitempty"`
 }
 
 type RegisterDevicesRequest struct {
@@ -104,16 +104,13 @@ const (
 const MetricsSchemaVersion = 1
 
 type MetricsPushRequest struct {
-	SchemaVersion int           `json:"schema_version,omitempty"`
-	Metrics       []interface{} `json:"metrics"`
+	SchemaVersion int   `json:"schema_version,omitempty"`
+	Metrics       []any `json:"metrics"`
 }
 
-type MetricsPushResponse struct {
-	Status  int    `json:"status"`
-	Message string `json:"message"`
-}
-
-type RawsPushResponse struct {
+// StatusResponse is the standard hub envelope for endpoints that return only
+// status and message (metrics, raws, events pushes).
+type StatusResponse struct {
 	Status  int    `json:"status"`
 	Message string `json:"message"`
 }
@@ -127,9 +124,9 @@ type RawEntry struct {
 }
 
 type DeviceMetaEntry struct {
-	DeviceHash string      `json:"device_hash"`
-	MetaHash   string      `json:"meta_hash"`
-	DeviceMeta interface{} `json:"device_meta,omitempty"`
+	DeviceHash string `json:"device_hash"`
+	MetaHash   string `json:"meta_hash"`
+	DeviceMeta any    `json:"device_meta,omitempty"`
 }
 
 type MetaPushRequest struct {
@@ -169,9 +166,4 @@ type DeviceEvent struct {
 	CollectedAt string `json:"collected_at,omitempty"`
 	Summary     string `json:"summary"`
 	RawData     []byte `json:"raw_data,omitempty"`
-}
-
-type EventsPushResponse struct {
-	Status  int    `json:"status"`
-	Message string `json:"message"`
 }

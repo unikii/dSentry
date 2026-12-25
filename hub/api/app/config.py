@@ -4,6 +4,9 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+RETENTION_RE = re.compile(r"^(\d+)([hdwMy]?)$")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -80,11 +83,40 @@ class Settings(BaseSettings):
             )
         return value
 
+    @field_validator("jwt_expire_minutes", "global_push_interval", "global_node_per_user", "global_raw_push_freq")
+    @classmethod
+    def _validate_positive_int(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("Setting must be >= 1")
+        return value
+
+    @field_validator("global_device_per_node")
+    @classmethod
+    def _validate_non_negative_int(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("GLOBAL_DEVICE_PER_NODE must be >= 0")
+        return value
+
+    @field_validator("victoriametrics_timeout_seconds")
+    @classmethod
+    def _validate_vm_timeout(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("VICTORIAMETRICS_TIMEOUT_SECONDS must be > 0")
+        return value
+
+    @field_validator("global_raw_push_base")
+    @classmethod
+    def _validate_raw_push_base(cls, value: str) -> str:
+        lowered = value.strip().lower()
+        if lowered not in {"day", "push", "never"}:
+            raise ValueError("GLOBAL_RAW_PUSH_BASE must be 'day', 'push', or 'never'")
+        return lowered
+
     @field_validator("victoriametrics_retention")
     @classmethod
     def _validate_retention(cls, value: str) -> str:
         value = value.strip()
-        match = re.fullmatch(r"(\d+)([hdwMy]?)", value)
+        match = RETENTION_RE.fullmatch(value)
         if match is None or int(match.group(1)) <= 0:
             raise ValueError(
                 "VICTORIAMETRICS_RETENTION must be a positive number with an "

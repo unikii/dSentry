@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, TerminalSquare } from "lucide-react";
 import { createNode, type NodeCreateResponse } from "@/client";
 import { CopyButton } from "@/components/CopyButton";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useLanguage } from "@/context/use-lang";
+import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { API_ENDPOINT, GITHUB_REPO, unwrap } from "@/lib/api";
 import { toastError } from "@/lib/toast";
@@ -21,6 +21,8 @@ export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
   const [node, setNode] = useState<NodeCreateResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<InstallTab>("linux");
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   useEffect(() => {
     if (!open) return;
@@ -34,7 +36,7 @@ export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
       .catch((e) => {
         if (cancelled) return;
         toastError(e, tStatic("addNode.failed"));
-        onOpenChange(false);
+        onOpenChangeRef.current(false);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -42,7 +44,7 @@ export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, onOpenChange]);
+  }, [open]);
 
   const pushKey = node?.push_key ?? "";
   const commands: Record<InstallTab, string> = {

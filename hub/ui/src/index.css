@@ -326,17 +326,8 @@
   }
 
   /* ---------------------------------------------------------------- */
-  /* Familiar helpers from the previous theme                            */
+  /* Scrollbars                                                        */
   /* ---------------------------------------------------------------- */
-  .glow-passed {
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--success) 20%, transparent);
-  }
-  .glow-warning {
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--warning) 24%, transparent);
-  }
-  .glow-failed {
-    box-shadow: 0 0 0 1px color-mix(in oklab, var(--destructive) 26%, transparent);
-  }
   .scrollbar-thin {
     scrollbar-width: thin;
     scrollbar-color: color-mix(in oklab, var(--border) 90%, transparent) transparent;

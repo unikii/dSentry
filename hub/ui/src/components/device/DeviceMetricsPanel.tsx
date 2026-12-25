@@ -5,8 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { unwrap } from "@/lib/api";
 import { getCurrentLocale, tStatic } from "@/i18n";
-import { useLanguage } from "@/context/use-lang";
-import type { MessageKey } from "@/context/lang-context";
+import { useLanguage, type MessageKey } from "@/context/lang-context";
 import { formatBytes, formatDateTime, formatSpeed } from "@/lib/format";
 import {
   METRIC_FIELDS,
@@ -129,22 +128,22 @@ const USAGE_TAB_KEYS: Record<UsageRange, MessageKey> = {
 };
 
 export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPanelProps) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const [latest, setLatest] = useState<MetricSample | null>(null);
   const [loadingLatest, setLoadingLatest] = useState(true);
 
   const [speedRange, setSpeedRange] = useState<ChartRange>("day");
-  const [speeds, setSpeeds] = useState<{ write: ChartPoint[]; read: ChartPoint[] } | null>(null);
+  const [speedRaw, setSpeedRaw] = useState<{ write: MetricSample[]; read: MetricSample[] } | null>(null);
   const [loadingSpeeds, setLoadingSpeeds] = useState(false);
 
   const [usageRange, setUsageRange] = useState<UsageRange>("day");
-  const [usage, setUsage] = useState<{ write: ChartPoint[]; read: ChartPoint[] } | null>(null);
+  const [usageRaw, setUsageRaw] = useState<MetricSample[] | null>(null);
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [throughputOpen, setThroughputOpen] = useState(false);
 
   const [historyMetric, setHistoryMetric] = useState<string | null>(null);
   const [historyRange, setHistoryRange] = useState<ChartRange>("month");
-  const [history, setHistory] = useState<ChartPoint[]>([]);
+  const [historyRaw, setHistoryRaw] = useState<MetricSample[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const hasWrite = useMemo(() => !!latest && latest.total_bytes_written != null, [latest]);
@@ -156,16 +155,26 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     if (!hourlyUsageEnabled && usageRange === "hour") setUsageRange("day");
   }, [hourlyUsageEnabled, usageRange]);
 
-  /* ---- latest sample ---- */
+  /* ---- latest sample (and reset per-device chart state) ---- */
   useEffect(() => {
     let cancelled = false;
     setLoadingLatest(true);
+    setLatest(null);
+    setSpeedRaw(null);
+    setUsageRaw(null);
+    setHistoryMetric(null);
+    setHistoryRaw([]);
+    setThroughputOpen(false);
     unwrap<MetricsQueryResult>(getDeviceMetrics({ path: { device_id: deviceId }, query: { period: "latest" } }))
       .then((res) => {
         if (!cancelled) setLatest(res.items?.[0] ?? null);
       })
-      .catch((e) => toastError(e, tStatic("metrics.failedLatest")))
-      .finally(() => !cancelled && setLoadingLatest(false));
+      .catch((e) => {
+        if (!cancelled) toastError(e, tStatic("metrics.failedLatest"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingLatest(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -184,13 +193,17 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     Promise.all([writeRequest, readRequest])
       .then(([write, read]) => {
         if (cancelled) return;
-        setSpeeds({
-          write: write ? toSpeedPoints(write.items ?? [], "total_bytes_written", speedRange) : [],
-          read: read ? toSpeedPoints(read.items ?? [], "total_bytes_read", speedRange) : [],
+        setSpeedRaw({
+          write: write?.items ?? [],
+          read: read?.items ?? [],
         });
       })
-      .catch((e) => toastError(e, tStatic("metrics.failedSpeed")))
-      .finally(() => !cancelled && setLoadingSpeeds(false));
+      .catch((e) => {
+        if (!cancelled) toastError(e, tStatic("metrics.failedSpeed"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSpeeds(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -208,19 +221,18 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
       }),
     )
       .then((res) => {
-        if (cancelled) return;
-        const items = res.items ?? [];
-        setUsage({
-          write: hasWrite ? toUsagePoints(items, "data_written", usageRange) : [],
-          read: hasRead ? toUsagePoints(items, "data_read", usageRange) : [],
-        });
+        if (!cancelled) setUsageRaw(res.items ?? []);
       })
-      .catch((e) => toastError(e, tStatic("metrics.failedUsage")))
-      .finally(() => !cancelled && setLoadingUsage(false));
+      .catch((e) => {
+        if (!cancelled) toastError(e, tStatic("metrics.failedUsage"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingUsage(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [deviceId, usageRange, hourlyUsageEnabled, hasTotals, hasWrite, hasRead]);
+  }, [deviceId, usageRange, hourlyUsageEnabled, hasTotals]);
 
   /* ---- single-metric history ---- */
   useEffect(() => {
@@ -234,14 +246,42 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
       }),
     )
       .then((res) => {
-        if (!cancelled) setHistory(toValuePoints(res.items ?? [], historyMetric, historyRange));
+        if (!cancelled) setHistoryRaw(res.items ?? []);
       })
-      .catch((e) => toastError(e, tStatic("metrics.failedHistory")))
-      .finally(() => !cancelled && setLoadingHistory(false));
+      .catch((e) => {
+        if (!cancelled) toastError(e, tStatic("metrics.failedHistory"));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
     return () => {
       cancelled = true;
     };
   }, [deviceId, historyMetric, historyRange]);
+
+  const speeds = useMemo(() => {
+    void lang;
+    if (!speedRaw) return null;
+    return {
+      write: hasWrite ? toSpeedPoints(speedRaw.write, "total_bytes_written", speedRange) : [],
+      read: hasRead ? toSpeedPoints(speedRaw.read, "total_bytes_read", speedRange) : [],
+    };
+  }, [speedRaw, speedRange, hasWrite, hasRead, lang]);
+
+  const usage = useMemo(() => {
+    void lang;
+    if (!usageRaw) return null;
+    return {
+      write: hasWrite ? toUsagePoints(usageRaw, "data_written", usageRange) : [],
+      read: hasRead ? toUsagePoints(usageRaw, "data_read", usageRange) : [],
+    };
+  }, [usageRaw, usageRange, hasWrite, hasRead, lang]);
+
+  const history = useMemo(() => {
+    void lang;
+    if (!historyMetric) return [];
+    return toValuePoints(historyRaw, historyMetric, historyRange);
+  }, [historyRaw, historyMetric, historyRange, lang]);
 
   const visibleMetrics = useMemo(() => {
     if (!latest) return [];
@@ -388,7 +428,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
                     type="button"
                     aria-label={t("metrics.showHistory", { name: f.label })}
                     className={cn(
-                      "bg-secondary/80 text-muted-foreground hover:bg-primary hover:text-primary-foreground absolute top-2 right-2 cursor-pointer rounded-lg p-1.5 shadow-sm transition-[background-color,color,opacity] sm:opacity-0 sm:group-hover:opacity-100",
+                      "bg-secondary/80 text-muted-foreground hover:bg-primary hover:text-primary-foreground absolute top-2 right-2 cursor-pointer rounded-lg p-1.5 shadow-sm transition-[background-color,color,opacity] focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100",
                       active && "bg-primary text-primary-foreground opacity-100 shadow-md",
                     )}
                     onClick={() => setHistoryMetric(active ? null : f.name)}

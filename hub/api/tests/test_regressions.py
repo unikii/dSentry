@@ -396,3 +396,176 @@ async def test_event_listing_orders_mixed_timestamp_formats(client, auth_headers
     assert times.index("2031-01-02 11:00:00") < times.index(
         "2031-01-02T10:00:00+00:00"
     )
+
+
+def test_apprise_url_preserves_slack_channel_and_matrix_room_and_blocks_bypass(monkeypatch):
+    import apprise
+    from app.config import settings
+    from app.services.alerts import _build_apprise_url
+
+    monkeypatch.setattr(settings, "alert_allow_private_targets", True)
+
+    slack_url = _build_apprise_url("slack", "slack://tokenA/tokenB/tokenC/#general")
+    a = apprise.Apprise()
+    assert a.add(slack_url)
+    assert "#general" in str(a.services[0].channels)
+    assert "redirect=no" in slack_url
+
+    # Case-variant REDIRECT=yes and huge rto/retry must be stripped/clamped.
+    hook_url = _build_apprise_url(
+        "generic_webhook",
+        "json://example.com/hook?REDIRECT=yes&rto=999&cto=999&retry=50&wait=60",
+    )
+    assert "REDIRECT" not in hook_url
+    assert "redirect=no" in hook_url
+    assert "rto=10" in hook_url
+    assert "cto=5" in hook_url
+    assert "retry=0" in hook_url
+    assert "wait=" not in hook_url
+
+    # Matrix room stays intact and discovery=no is enforced when private targets disallowed.
+    monkeypatch.setattr(settings, "alert_allow_private_targets", False)
+    monkeypatch.setattr(
+        "app.services.alerts.socket.getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("93.184.216.34", 0))],
+    )
+    matrix_url = _build_apprise_url("matrix", "matrix://user:pass@matrix.example/#room")
+    m = apprise.Apprise()
+    assert m.add(matrix_url)
+    assert "#room" in str(m.services[0].rooms)
+    assert "discovery=no" in matrix_url
+
+
+def test_vendor_guess_short_prefix_does_not_false_match_substring():
+    # "st" (Seagate) must only match as a prefix (e.g. ST16000NM...), not inside "Test Disk".
+    assert guess_vendor({"model_name": "Test Disk", "device_type": "ata_ssd"}) is None
+    assert guess_vendor({"model_name": "ST16000NM005J", "device_type": "scsi_hdd"}) == "Seagate"
+    # Non-string device_ext.pci_vendor_id must not raise AttributeError.
+    assert guess_vendor({"model_name": "Unknown", "device_type": "nvme", "device_ext": {"pci_vendor_id": 1234}}) is None
+    # Case-insensitive PCI vendor lookup.
+    assert guess_vendor({"model_name": "PM9A1", "device_type": "nvme", "device_ext": {"pci_vendor_id": "0x144d"}}) == "Samsung"
+
+
+async def test_put_nodes_reuses_pending_slot_at_final_limit(client, auth_headers):
+    async with open_db() as db:
+        await db.execute("DELETE FROM node WHERE user_id = 1")
+        await db.execute("UPDATE users SET node_limit = 1 WHERE id = 1")
+        await db.commit()
+    try:
+        first = (await client.put("/nodes", headers=auth_headers)).json()
+        assert first["status"] == 0, first
+        # Re-opening Add Node on the final slot must return the existing pending slot, not fail.
+        second = (await client.put("/nodes", headers=auth_headers)).json()
+        assert second["status"] == 0, second
+        assert second["payload"]["id"] == first["payload"]["id"]
+        assert second["payload"]["push_key"] == first["payload"]["push_key"]
+    finally:
+        async with open_db() as db:
+            await db.execute("UPDATE users SET node_limit = 1000 WHERE id = 1")
+            await db.commit()
+
+
+async def test_disabled_user_cannot_register_node(client, auth_headers):
+    created = (await client.put("/nodes", headers=auth_headers)).json()
+    push_key = created["payload"]["push_key"]
+    async with open_db() as db:
+        await db.execute("UPDATE users SET status = 1 WHERE id = 1")
+        await db.commit()
+    try:
+        resp = (await client.post("/nodes", json={"push_key": push_key, "hostname": "h"})).json()
+        assert resp["status"] == 101
+    finally:
+        async with open_db() as db:
+            await db.execute("UPDATE users SET status = 0 WHERE id = 1")
+            await db.commit()
+
+
+async def test_node_response_does_not_leak_push_key(client, auth_headers):
+    node_id, _ = await _create_node(client, auth_headers)
+    node = (await client.get(f"/nodes/{node_id}", headers=auth_headers)).json()
+    assert node["status"] == 0
+    assert "push_key" not in node["payload"]
+
+
+async def test_replay_over_999_metric_points_succeeds(client, auth_headers, metrics_writes):
+    """Deduplicating hashes before SQLite IN (...) prevents exceeding SQLite's variable limit."""
+    node_id, push_key = await _create_node(client, auth_headers)
+    device_hash = f"big-replay-{uuid.uuid4().hex}"
+    await _create_device(client, auth_headers, node_id, push_key, device_hash=device_hash)
+
+    points = [
+        {"device_hash": device_hash, "TemperatureCelsius": 30 + (i % 5)}
+        for i in range(1200)
+    ]
+    resp = await client.post(
+        f"/nodes/{node_id}/metrics",
+        json={"metrics": points},
+        headers=_push_headers(push_key),
+    )
+    body = resp.json()
+    assert body["status"] == 0, body
+    assert len(metrics_writes[-1].strip().splitlines()) == 1200
+
+
+async def test_speed_start_only_range_is_capped(client, auth_headers):
+    node_id, push_key = await _create_node(client, auth_headers)
+    device_id = await _create_device(client, auth_headers, node_id, push_key)
+
+    resp = await client.get(
+        f"/devices/{device_id}/metrics",
+        params={"metric": "speed", "start": "2000-01-01T00:00:00Z"},
+        headers=auth_headers,
+    )
+    body = resp.json()
+    assert body["status"] == 1
+    assert "maximum" in body["message"]
+
+
+async def test_health_and_envs_endpoints(client):
+    health = await client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["sqlite"] is True
+
+    envs = (await client.get("/envs")).json()
+    assert envs["status"] == 0
+    assert "oauth_providers" in envs["payload"]
+    assert set(envs["payload"]["oauth_providers"]) == {"github", "google"}
+
+
+async def test_node_cross_user_mutation_does_not_reveal_existence(client, auth_headers):
+    from app.services.auth import hash_password
+
+    node_id, _ = await _create_node(client, auth_headers)
+    async with open_db() as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO users (username, password_hash) VALUES (?, ?)",
+            ("other_user_oracle", hash_password("password-123")),
+        )
+        await db.commit()
+    try:
+        login = (
+            await client.post(
+                "/sessions",
+                json={"username": "other_user_oracle", "password": "password-123"},
+            )
+        ).json()
+        other_headers = {"Authorization": f"Bearer {login['payload']['token']}"}
+
+        patch_existing = (
+            await client.patch(f"/nodes/{node_id}", json={"hostname": "x"}, headers=other_headers)
+        ).json()
+        patch_missing = (
+            await client.patch("/nodes/999999", json={"hostname": "x"}, headers=other_headers)
+        ).json()
+        assert patch_existing["message"] == patch_missing["message"] == "Node not found"
+
+        del_existing = (await client.delete(f"/nodes/{node_id}", headers=other_headers)).json()
+        del_missing = (await client.delete("/nodes/999999", headers=other_headers)).json()
+        assert del_existing["message"] == del_missing["message"] == "Node not found"
+    finally:
+        async with open_db() as db:
+            await db.execute(
+                "DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = 'other_user_oracle')"
+            )
+            await db.execute("DELETE FROM users WHERE username = 'other_user_oracle'")
+            await db.commit()

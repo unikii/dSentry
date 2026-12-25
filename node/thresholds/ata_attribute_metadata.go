@@ -679,7 +679,7 @@ var AtaMetadata = map[int]AtaAttributeMetadata{
 			// Parse Seagate command timeout values if the string contains 3 pieces
 			// and each piece is less than or equal to the next (as a sanity check)
 			// See https://github.com/AnalogJ/scrutiny/issues/522
-			pieces := strings.Split(rawString, " ")
+			pieces := strings.Fields(rawString)
 			if len(pieces) == 3 {
 				int_pieces := make([]int, len(pieces))
 				var err error

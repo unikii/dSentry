@@ -1,31 +1,31 @@
 from fastapi import APIRouter, Depends, Query
 
+from app.constants import MAX_KEYWORD_LENGTH
 from app.dependencies import get_current_user, get_db
 from app.metrics import MetricsQueryError
 from app.models.common import APIResponse, NamedResp, PaginatedPayload, Resp
 from app.models.event import EventResponse
-from app.models.device import DeviceResponse, RawDetail, RawListItem, DeviceUpdateRequest
+from app.models.device import (
+    DeviceMetricsPayload,
+    DeviceResponse,
+    DeviceUpdateRequest,
+    RawDetail,
+    RawListItem,
+)
 from app.services.device import (
-    clear_device_last_event,
     delete_device,
     get_device,
     get_device_events,
     get_device_raw,
     get_device_raws,
     list_devices,
-    update_device_tags,
+    update_device,
 )
 from app.services.metrics_store import get_device_metrics
 from app.services.vendor_guess import guess_vendor
 from app.utils import page_count, parse_json_array, parse_json_object, parse_ts
 
 router = APIRouter(prefix="/devices", tags=["devices"])
-
-
-def _build_device_ext(raw_ext: dict | None) -> dict | None:
-    if not raw_ext:
-        return None
-    return parse_json_object(raw_ext)
 
 
 def _device_to_response(d: dict) -> DeviceResponse:
@@ -39,7 +39,7 @@ def _device_to_response(d: dict) -> DeviceResponse:
         device_name=d.get("device_name", ""),
         device_type=d["device_type"],
         using_protocol=d.get("using_protocol"),
-        device_ext=_build_device_ext(d.get("device_ext")),
+        device_ext=parse_json_object(d.get("device_ext")),
         smart_available=bool(d.get("smart_available")) if d.get("smart_available") is not None else None,
         smart_enabled=bool(d.get("smart_enabled")) if d.get("smart_enabled") is not None else None,
         smart_status=d.get("smart_status"),
@@ -64,7 +64,7 @@ async def get_devices(
     node_id: int | None = Query(None),
     device_type: str | None = Query(None),
     archived: bool | None = Query(None),
-    keyword: str | None = Query(None, description="Search model name or tags"),
+    keyword: str | None = Query(None, max_length=MAX_KEYWORD_LENGTH, description="Search model name or tags"),
     sort_by: str = Query("reg_at"),
     sort_order: str = Query("desc"),
     user_id: int = Depends(get_current_user),
@@ -108,24 +108,17 @@ async def patch_device(
     user_id: int = Depends(get_current_user),
     db=Depends(get_db),
 ):
-    device = await get_device(db, device_id, user_id)
+    # Only touch tags when the client supplied them so clear_last_event alone
+    # never erases existing tags.
+    device = await update_device(
+        db,
+        device_id,
+        user_id,
+        tags=body.tags,
+        clear_last_event=bool(body.clear_last_event),
+    )
     if device is None:
         return APIResponse.fail("Device not found", status=100)
-
-    # Only touch tags when the client supplied them. The UI sends
-    # clear_last_event on its own, and treating a missing tags field as []
-    # would silently erase the user's tags.
-    if body.tags is not None:
-        device = await update_device_tags(db, device_id, user_id, body.tags)
-        if device is None:
-            return APIResponse.fail("Device not found", status=100)
-
-    if body.clear_last_event:
-        await clear_device_last_event(db, device_id, user_id)
-        await db.commit()
-        device = await get_device(db, device_id, user_id)
-        if device is None:
-            return APIResponse.fail("Device not found", status=100)
 
     return APIResponse.ok(_device_to_response(device))
 
@@ -160,7 +153,11 @@ async def unarchive_device(
     return APIResponse.ok()
 
 
-@router.get("/{device_id}/metrics", response_model=Resp, operation_id="get_device_metrics")
+@router.get(
+    "/{device_id}/metrics",
+    response_model=NamedResp("DeviceMetrics", DeviceMetricsPayload),
+    operation_id="get_device_metrics",
+)
 async def get_device_metrics_endpoint(
     device_id: int,
     period: str = Query("day"),

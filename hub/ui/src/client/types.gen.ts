@@ -226,6 +226,25 @@ export type DeviceList = {
 };
 
 /**
+ * DeviceMetrics
+ */
+export type DeviceMetrics = {
+    /**
+     * Status
+     */
+    status?: number;
+    /**
+     * Message
+     */
+    message?: string;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    payload?: DeviceMetricsPayload | null;
+};
+
+/**
  * DeviceMetricsItem
  */
 export type DeviceMetricsItem = {
@@ -242,6 +261,19 @@ export type DeviceMetricsItem = {
      */
     TimestampUTC?: string | null;
     [key: string]: unknown;
+};
+
+/**
+ * DeviceMetricsPayload
+ */
+export type DeviceMetricsPayload = {
+    /**
+     * Items
+     */
+    items: Array<{
+        [key: string]: unknown;
+    }>;
+    speed?: DeviceSpeedPayload | null;
 };
 
 /**
@@ -341,6 +373,20 @@ export type DeviceResponse = {
 };
 
 /**
+ * DeviceSpeedPayload
+ */
+export type DeviceSpeedPayload = {
+    /**
+     * Avg Write Speed Bytes
+     */
+    avg_write_speed_bytes?: number | null;
+    /**
+     * Avg Read Speed Bytes
+     */
+    avg_read_speed_bytes?: number | null;
+};
+
+/**
  * DeviceUpdateRequest
  */
 export type DeviceUpdateRequest = {
@@ -352,6 +398,71 @@ export type DeviceUpdateRequest = {
      * Clear Last Event
      */
     clear_last_event?: boolean | null;
+};
+
+/**
+ * Envs
+ */
+export type Envs = {
+    /**
+     * Status
+     */
+    status?: number;
+    /**
+     * Message
+     */
+    message?: string;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    payload?: EnvsResponse | null;
+};
+
+/**
+ * EnvsResponse
+ */
+export type EnvsResponse = {
+    /**
+     * Run Mode
+     */
+    run_mode: string;
+    /**
+     * Metrics Data Lifespan
+     */
+    metrics_data_lifespan: string;
+    /**
+     * Global Push Interval
+     */
+    global_push_interval: number;
+    /**
+     * Global Node Per User
+     */
+    global_node_per_user: number;
+    /**
+     * Global Device Per Node
+     */
+    global_device_per_node: number;
+    /**
+     * Global Raw Push Base
+     */
+    global_raw_push_base: string;
+    /**
+     * Global Raw Push Plain
+     */
+    global_raw_push_plain: boolean;
+    /**
+     * Smtp Enabled
+     */
+    smtp_enabled: boolean;
+    /**
+     * Oauth Providers
+     */
+    oauth_providers: Array<string>;
+    /**
+     * Login Notify Banner
+     */
+    login_notify_banner?: string | null;
 };
 
 /**
@@ -423,6 +534,24 @@ export type HttpValidationError = {
      * Detail
      */
     detail?: Array<ValidationError>;
+};
+
+/**
+ * HealthResponse
+ */
+export type HealthResponse = {
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Sqlite
+     */
+    sqlite: boolean;
+    /**
+     * Victoriametrics
+     */
+    victoriametrics: boolean;
 };
 
 /**
@@ -629,10 +758,6 @@ export type NodeResponse = {
      */
     host_os: string | null;
     /**
-     * Push Key
-     */
-    push_key: string;
-    /**
      * Push Count
      */
     push_count: number;
@@ -678,6 +803,25 @@ export type NodeUpdateRequest = {
      * Tags
      */
     tags?: Array<string> | null;
+};
+
+/**
+ * OAuthLogin
+ */
+export type OAuthLogin = {
+    /**
+     * Status
+     */
+    status?: number;
+    /**
+     * Message
+     */
+    message?: string;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    payload?: LoginResponse | null;
 };
 
 /**
@@ -1172,8 +1316,10 @@ export type OauthCallbackResponses = {
     /**
      * Successful Response
      */
-    200: unknown;
+    200: OAuthLogin;
 };
+
+export type OauthCallbackResponse = OauthCallbackResponses[keyof OauthCallbackResponses];
 
 export type DeleteUserData = {
     body: UserDeleteRequest;
@@ -1844,7 +1990,7 @@ export type GetDeviceMetricsResponses = {
     /**
      * Successful Response
      */
-    200: ApiResponse;
+    200: DeviceMetrics;
 };
 
 export type GetDeviceMetricsResponse = GetDeviceMetricsResponses[keyof GetDeviceMetricsResponses];
@@ -2147,6 +2293,22 @@ export type TestAlertResponses = {
 
 export type TestAlertResponse = TestAlertResponses[keyof TestAlertResponses];
 
+export type HealthCheckData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/health';
+};
+
+export type HealthCheckResponses = {
+    /**
+     * Successful Response
+     */
+    200: HealthResponse;
+};
+
+export type HealthCheckResponse = HealthCheckResponses[keyof HealthCheckResponses];
+
 export type GetEnvsData = {
     body?: never;
     path?: never;
@@ -2158,5 +2320,7 @@ export type GetEnvsResponses = {
     /**
      * Successful Response
      */
-    200: unknown;
+    200: Envs;
 };
+
+export type GetEnvsResponse = GetEnvsResponses[keyof GetEnvsResponses];

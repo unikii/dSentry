@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ThemeContext, type Theme } from "@/context/theme-context";
 
 const THEME_KEY = "dsentry.theme";
+const THEME_COLORS: Record<"light" | "dark", string> = {
+  light: "#f1f5f9",
+  dark: "#080d17",
+};
 
 /**
  * Resolve the OS theme. Falls back to light when the system style cannot
@@ -28,6 +32,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setResolved(r);
       document.documentElement.classList.toggle("dark", r === "dark");
       document.documentElement.style.colorScheme = r;
+      const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+      if (meta) meta.content = THEME_COLORS[r];
     };
     apply();
     if (theme === "system") {
@@ -45,5 +51,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setThemeState(t);
   }, []);
 
-  return <ThemeContext.Provider value={{ theme, resolved, setTheme }}>{children}</ThemeContext.Provider>;
+  const value = useMemo(() => ({ theme, resolved, setTheme }), [theme, resolved, setTheme]);
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

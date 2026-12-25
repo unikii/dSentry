@@ -79,41 +79,54 @@ if (-not (Test-Path $InstallDir)) {
 }
 
 $binaryPath = Join-Path $InstallDir "dsnode.exe"
-$checksumPath = Join-Path $InstallDir "dsnode.exe.sha256"
 
 # Download to temp files first: a half-written download must never
 # replace a working binary.
-$tmpBinary = Join-Path $InstallDir "dsnode.exe.new"
-$tmpChecksum = Join-Path $InstallDir "dsnode.exe.new.sha256"
+$tmpBinary = Join-Path $InstallDir "dsnode.exe.new.$PID"
+$tmpChecksum = Join-Path $InstallDir "dsnode.exe.new.$PID.sha256"
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpBinary
-Invoke-WebRequest -Uri $checksumUrl -OutFile $tmpChecksum
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpBinary
+    Invoke-WebRequest -Uri $checksumUrl -OutFile $tmpChecksum
 
-$expected = (Get-Content $tmpChecksum).Split()[0].ToUpper()
-$actual = (Get-FileHash -Path $tmpBinary -Algorithm SHA256).Hash.ToUpper()
+    $checksumText = (Get-Content -Raw -Path $tmpChecksum).Trim()
+    $expected = if ($checksumText) { ($checksumText -split '\s+')[0].ToUpper() } else { "" }
+    $actual = (Get-FileHash -Path $tmpBinary -Algorithm SHA256).Hash.ToUpper()
 
-if ($expected -ne $actual) {
-    Write-Host "Checksum verification failed!" -ForegroundColor Red
-    Write-Host "Expected: $expected"
-    Write-Host "Actual:   $actual"
+    if (-not $expected -or $expected -ne $actual) {
+        Write-Host "Checksum verification failed!" -ForegroundColor Red
+        Write-Host "Expected: $expected"
+        Write-Host "Actual:   $actual"
+        exit 1
+    }
+
+    Move-Item -Path $tmpBinary -Destination $binaryPath -Force
+    Write-Host "Binary installed and verified." -ForegroundColor Green
+} finally {
     Remove-Item $tmpBinary, $tmpChecksum -ErrorAction SilentlyContinue
-    exit 1
 }
-
-Remove-Item $tmpChecksum
-Move-Item -Path $tmpBinary -Destination $binaryPath -Force
-Write-Host "Binary installed and verified." -ForegroundColor Green
 
 Write-Host ""
 Write-Host "Registering node with dSentry..."
-$regResult = & $binaryPath -register -api-endpoint $ApiEndpoint -push-key $PushKey 2>&1
-if ($LASTEXITCODE -ne 0) {
+# Go's log package writes normal progress lines to stderr. Under Windows
+# PowerShell 5.1 with $ErrorActionPreference = "Stop", redirecting stderr via
+# 2>&1 turns any stderr line into a terminating NativeCommandError, so relax
+# the preference around the native invocation and rely on $LASTEXITCODE.
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    $regResult = & $binaryPath -register -api-endpoint $ApiEndpoint -push-key $PushKey 2>&1
+    $regExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevErrorAction
+}
+if ($regExitCode -ne 0) {
     Write-Host "Registration failed:" -ForegroundColor Red
-    Write-Host $regResult
+    $regResult | ForEach-Object { Write-Host $_ }
     exit 1
 }
-Write-Host $regResult
+$regResult | ForEach-Object { Write-Host $_ }
 
 Write-Host ""
 Write-Host "=== dsnode installed successfully ===" -ForegroundColor Green

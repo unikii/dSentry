@@ -107,3 +107,37 @@ func TestNewFailingDeviceKeepsZeroBaseline(t *testing.T) {
 		t.Fatal("registration request must not embed raw snapshots")
 	}
 }
+
+func TestRegisterDevicesOmitsUnreturnedDeviceFromState(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Hub returns only h1 (e.g., h2 omitted or invalid ID 0).
+		_ = json.NewEncoder(w).Encode(types.RegisterDevicesResponse{
+			Status: 0,
+			Payload: []types.RegisterDeviceResult{
+				{DeviceHash: "h1", DeviceID: 10},
+				{DeviceHash: "h2", DeviceID: 0},
+			},
+		})
+	}))
+	defer server.Close()
+
+	stateManager := config.NewStateManager(filepath.Join(t.TempDir(), "dsnode.json"))
+	client := &api.Client{BaseURL: server.URL, PushKey: "key", HTTP: server.Client()}
+	devices := []scanner.ScannedDevice{
+		{DeviceName: "sda", DeviceHash: "h1", MetaHash: "m1"},
+		{DeviceName: "sdb", DeviceHash: "h2", MetaHash: "m2"},
+		{DeviceName: "sdc", DeviceHash: "h3", MetaHash: "m3"},
+	}
+	if err := RegisterDevicesContext(context.Background(), client, stateManager, 1, devices); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := stateManager.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Devices) != 1 || state.Devices["h1"].DeviceID != 10 {
+		t.Fatalf("state.Devices = %+v, want only h1 with ID 10 (no zombie DeviceID=0)", state.Devices)
+	}
+}

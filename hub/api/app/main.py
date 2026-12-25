@@ -1,17 +1,17 @@
 import asyncio
 import logging
-import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 
-from app.config import settings
+from app.config import RETENTION_RE, settings
 from app.database import init_sqlite, open_db
-from app.metrics import metrics_health
-from app.models.common import APIResponse
+from app.metrics import close_metrics_client, init_metrics_client, metrics_health
+from app.models.common import APIResponse, NamedResp
 from app.services.alerts import process_pending_event_alerts
 from app.services.auth import resolve_jwt_secret
 import app.routes.devices as devices
@@ -28,6 +28,25 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("dsentry")
+
+
+class EnvsResponse(BaseModel):
+    run_mode: str
+    metrics_data_lifespan: str
+    global_push_interval: int
+    global_node_per_user: int
+    global_device_per_node: int
+    global_raw_push_base: str
+    global_raw_push_plain: bool
+    smtp_enabled: bool
+    oauth_providers: list[str]
+    login_notify_banner: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    sqlite: bool
+    victoriametrics: bool
 
 
 async def _ensure_private_admin(db) -> None:
@@ -53,7 +72,7 @@ async def _ensure_private_admin(db) -> None:
 async def _alert_retry_worker() -> None:
     """Retry alerts persisted by the event transaction but not yet delivered."""
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(10)
         try:
             async with open_db() as db:
                 delivered = await process_pending_event_alerts(db)
@@ -67,8 +86,9 @@ async def _alert_retry_worker() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info(f"dSentry starting in {settings.run_mode} mode")
+    logger.info("dSentry starting in %s mode", settings.run_mode)
     await init_sqlite()
+    await init_metrics_client()
 
     # Single-instance setup: auto-generate + persist the JWT secret when unset,
     # in both private and public modes. Set JWT_SECRET explicitly if you prefer
@@ -93,6 +113,7 @@ async def lifespan(app: FastAPI):
     finally:
         retry_task.cancel()
         await asyncio.gather(retry_task, return_exceptions=True)
+        await close_metrics_client()
         logger.info("dSentry shut down")
 
 
@@ -123,6 +144,7 @@ app.add_middleware(
 async def http_exception_handler(request: Request, exc: HTTPException):
     return JSONResponse(
         status_code=exc.status_code,
+        headers=exc.headers,
         content=APIResponse.fail(
             message=str(exc.detail),
             status=1,
@@ -148,20 +170,9 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-@app.exception_handler(404)
-async def not_found_handler(request: Request, exc: Exception):
-    return JSONResponse(
-        status_code=404,
-        content=APIResponse.fail(
-            message="Not found",
-            status=1,
-        ).model_dump(),
-    )
-
-
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.exception(f"Unhandled error: {exc}")
+    logger.exception("Unhandled error: %s", exc)
     return JSONResponse(
         status_code=500,
         content=APIResponse.fail(
@@ -184,7 +195,7 @@ app.include_router(alerts.router)
 def _retention_text(value: str) -> str:
     if value == "100y":
         return "Forever"
-    match = re.fullmatch(r"(\d+)([hdwMy]?)", value)
+    match = RETENTION_RE.fullmatch(value)
     if match is None:
         return value
     amount = int(match.group(1))
@@ -200,17 +211,41 @@ def _retention_text(value: str) -> str:
     return f"{amount} hour(s)"
 
 
-@app.get("/envs", operation_id="get_envs")
+@app.get("/health", response_model=HealthResponse, operation_id="health_check")
+async def health_check():
+    sqlite_ok = False
+    try:
+        async with open_db() as db:
+            cursor = await db.execute("SELECT 1")
+            sqlite_ok = (await cursor.fetchone()) is not None
+    except Exception:
+        sqlite_ok = False
+
+    vm_ok = await metrics_health()
+    payload = HealthResponse(
+        status="ok" if sqlite_ok else "error",
+        sqlite=sqlite_ok,
+        victoriametrics=vm_ok,
+    )
+    if not sqlite_ok:
+        return JSONResponse(status_code=503, content=payload.model_dump())
+    return payload
+
+
+@app.get("/envs", response_model=NamedResp("Envs", EnvsResponse), operation_id="get_envs")
 async def get_envs():
     retention_text = _retention_text(settings.victoriametrics_retention)
-    return APIResponse.ok({
-        "run_mode": settings.run_mode,
-        "metrics_data_lifespan": retention_text,
-        "global_push_interval": settings.global_push_interval,
-        "global_node_per_user": settings.global_node_per_user,
-        "global_device_per_node": settings.global_device_per_node,
-        "global_raw_push_base": settings.global_raw_push_base,
-        "global_raw_push_plain": settings.global_raw_push_plain,
-        "smtp_enabled": bool(settings.smtp_url),
-        "login_notify_banner": settings.login_notify_banner or None,
-    })
+    return APIResponse.ok(
+        EnvsResponse(
+            run_mode=settings.run_mode,
+            metrics_data_lifespan=retention_text,
+            global_push_interval=settings.global_push_interval,
+            global_node_per_user=settings.global_node_per_user,
+            global_device_per_node=settings.global_device_per_node,
+            global_raw_push_base=settings.global_raw_push_base,
+            global_raw_push_plain=settings.global_raw_push_plain,
+            smtp_enabled=bool(settings.smtp_url),
+            oauth_providers=oauth.configured_oauth_providers(),
+            login_notify_banner=settings.login_notify_banner or None,
+        )
+    )
