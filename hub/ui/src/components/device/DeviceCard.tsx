@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { Archive, ArchiveRestore, CalendarDays, Server } from "lucide-react";
 import type { DeviceResponse } from "@/client";
 import { DeviceHealth } from "./DeviceHealth";
@@ -14,7 +15,7 @@ import { DriveGlyph } from "./DriveGlyph";
 interface DeviceCardProps {
   device: DeviceResponse;
   nodeName?: string;
-  onOpen: (device: DeviceResponse) => void;
+  from?: string;
   onChanged: (device: DeviceResponse) => void;
   onArchive: (d: DeviceResponse) => void;
   archiving: boolean;
@@ -46,7 +47,7 @@ function DataField({
   );
 }
 
-export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchive, archiving }: DeviceCardProps) {
+export function DeviceCard({ device, nodeName, from, onChanged, onArchive, archiving }: DeviceCardProps) {
   const { t } = useLanguage();
   const meta = deviceTypeMeta(device.device_type);
   const hasEvent = !!device.last_event_at;
@@ -57,18 +58,8 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchive, arc
 
   return (
     <article
-      role="button"
-      tabIndex={0}
-      onClick={() => onOpen(device)}
-      onKeyDown={(e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        const el = e.target as HTMLElement | null;
-        if (el && el !== e.currentTarget && el.closest?.("input, textarea, select, button, a")) return;
-        if (e.key === " ") e.preventDefault();
-        onOpen(device);
-      }}
       className={cn(
-        "panel panel-hover group relative flex cursor-pointer flex-col overflow-hidden",
+        "panel panel-hover group relative flex flex-col overflow-hidden",
         hasEvent && "border-destructive/35",
         device.archived && "opacity-60",
       )}
@@ -80,9 +71,14 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchive, arc
           </span>
 
           <div className="min-w-0 flex-1 pt-0.5">
-            <p className="font-display truncate text-[15px] leading-snug font-semibold tracking-[-0.015em]" title={device.model_name}>
+            <Link
+              to={`/devices/${device.id}`}
+              state={{ from, nodeName }}
+              className="font-display block truncate text-[15px] leading-snug font-semibold tracking-[-0.015em] after:absolute after:inset-0"
+              title={device.model_name}
+            >
               {device.model_name}
-            </p>
+            </Link>
             <div className="text-muted-foreground mt-1 flex min-w-0 items-center gap-1.5 text-[11px]">
               <span className="truncate">{device.vendor || device.vendor_guess || t("device.unknownVendor")}</span>
               <span className="bg-border size-0.5 shrink-0 rounded-full" />
@@ -97,7 +93,7 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchive, arc
                 size="icon-sm"
                 disabled={archiving}
                 aria-label={device.archived ? t("device.unarchive") : t("device.archive")}
-                className="text-muted-foreground hover:text-foreground -mt-1 -mr-1"
+                className="text-muted-foreground hover:text-foreground relative z-10 -mt-1 -mr-1"
                 onClick={(e) => {
                   e.stopPropagation();
                   onArchive(device);
@@ -123,18 +119,22 @@ export function DeviceCard({ device, nodeName, onOpen, onChanged, onArchive, arc
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-3">
-          <DeviceHealth device={device} />
+          <div className="relative z-10">
+            <DeviceHealth device={device} />
+          </div>
           <span className="text-muted-foreground flex items-center gap-1 text-xs">
             <CalendarDays className="size-3" />
             {formatDate(device.reg_at)}
           </span>
         </div>
 
-        <TagEditor
-          tags={device.tags ?? []}
-          onSave={saveTags}
-          compact
-        />
+        <div className="relative z-10">
+          <TagEditor
+            tags={device.tags ?? []}
+            onSave={saveTags}
+            compact
+          />
+        </div>
       </div>
     </article>
   );

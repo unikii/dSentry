@@ -11,11 +11,12 @@ import {
   type Locale,
   type Vars,
 } from "@/i18n";
+import { storageGet, storageSet } from "@/lib/storage";
 
 const LANG_KEY = "dsentry.lang";
 
 function initialLang(): Locale {
-  const saved = localStorage.getItem(LANG_KEY);
+  const saved = storageGet(LANG_KEY);
   const resolved = isLocale(saved) ? saved : (matchLocale(navigator.language) ?? DEFAULT_LOCALE);
   // Sync module locale before initial render so formatters/tStatic never flash English.
   setCurrentLocale(resolved);
@@ -31,7 +32,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, [lang]);
 
   const setLang = useCallback((next: Locale) => {
-    localStorage.setItem(LANG_KEY, next);
+    storageSet(LANG_KEY, next);
     setCurrentLocale(next);
     setLangState(next);
   }, []);

@@ -57,30 +57,51 @@ _SCHEMA_VERSION = 1
 _MIGRATIONS: list[tuple[int, str]] = []
 
 
+def _split_sql_statements(script: str) -> list[str]:
+    """Split a migration script into statements without implicit executescript commits."""
+    import sqlite3
+
+    statements: list[str] = []
+    buf: list[str] = []
+    for line in script.splitlines(keepends=True):
+        buf.append(line)
+        candidate = "".join(buf)
+        if sqlite3.complete_statement(candidate):
+            stripped = candidate.strip()
+            if stripped:
+                statements.append(stripped)
+            buf.clear()
+    remainder = "".join(buf).strip()
+    if remainder:
+        statements.append(remainder)
+    return statements
+
+
 async def _apply_migrations(db: aiosqlite.Connection) -> None:
-    await db.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations ("
-        "version INTEGER PRIMARY KEY, "
-        "applied_at TEXT NOT NULL DEFAULT (datetime('now')))"
-    )
-    cursor = await db.execute("SELECT MAX(version) FROM schema_migrations")
-    row = await cursor.fetchone()
-    current = row[0] if row and row[0] is not None else 0
-    if current == 0:
-        # The baseline script has just been applied.
+    async with write_tx(db):
         await db.execute(
-            "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
-            (_SCHEMA_VERSION,),
+            "CREATE TABLE IF NOT EXISTS schema_migrations ("
+            "version INTEGER PRIMARY KEY, "
+            "applied_at TEXT NOT NULL DEFAULT (datetime('now')))"
         )
-        current = _SCHEMA_VERSION
-    for version, script in _MIGRATIONS:
-        if version <= current:
-            continue
-        await db.executescript(script)
-        await db.execute(
-            "INSERT INTO schema_migrations (version) VALUES (?)", (version,)
-        )
-    await db.commit()
+        cursor = await db.execute("SELECT MAX(version) FROM schema_migrations")
+        row = await cursor.fetchone()
+        current = row[0] if row and row[0] is not None else 0
+        if current == 0:
+            # The baseline script has just been applied.
+            await db.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+                (_SCHEMA_VERSION,),
+            )
+            current = _SCHEMA_VERSION
+        for version, script in _MIGRATIONS:
+            if version <= current:
+                continue
+            for stmt in _split_sql_statements(script):
+                await db.execute(stmt)
+            await db.execute(
+                "INSERT INTO schema_migrations (version) VALUES (?)", (version,)
+            )
 
 
 async def _init_schema(db: aiosqlite.Connection) -> None:
@@ -103,7 +124,7 @@ async def init_sqlite() -> None:
         os.umask(0o077)
     except OSError:
         pass
-    async with aiosqlite.connect(settings.sqlite_path) as db:
+    async with aiosqlite.connect(settings.sqlite_path, timeout=30.0) as db:
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA foreign_keys=ON")
         await _init_schema(db)

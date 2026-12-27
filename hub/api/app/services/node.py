@@ -106,6 +106,18 @@ async def register_node(
     hostname: str | None,
     host_os: str | None,
 ) -> dict | None:
+    # Fast read-only pre-check BEFORE acquiring SQLite's global write lock so
+    # unauthenticated floods of bogus push keys cannot starve legitimate writers.
+    pre = await db.execute(
+        "SELECT n.id, u.status AS user_status "
+        "FROM node n JOIN users u ON u.id = n.user_id "
+        "WHERE n.push_key = ?",
+        (push_key,),
+    )
+    pre_row = await pre.fetchone()
+    if pre_row is None or pre_row["user_status"] != 0:
+        return None
+
     async with write_tx(db):
         cursor = await db.execute(
             "SELECT n.id, n.reg_at, u.status AS user_status "

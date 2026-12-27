@@ -583,3 +583,111 @@ async def test_queued_alert_is_retried_and_deleted_after_success(
             await db.commit()
     finally:
         await _delete(client, auth_headers, created["id"])
+
+
+@pytest.mark.parametrize(
+    ("alert_type", "target"),
+    [
+        ("discord", "discord://123456789012345678/abcdef?template=http://169.254.169.254/latest"),
+        ("discord", "discord://123456789012345678/abcdef?template=file:///etc/passwd"),
+        ("slack", "slack://tokenA/tokenB/tokenC/#general?attach=file:///etc/passwd"),
+        ("generic_webhook", "json://example.com/hook?store=yes"),
+        ("generic_webhook", "json://example.com/hook?e2ee=1"),
+        ("generic_webhook", "json://example.com/hook?verify=no"),
+        ("generic_webhook", "json://example.com/hook?method=delete"),
+        ("telegram", "telegram://123456:ABCDEF/123456789"),
+    ],
+)
+def test_forbidden_apprise_params_and_schemes_rejected(monkeypatch, alert_type, target):
+    import app.services.alerts as alerts
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "alert_allow_private_targets", False)
+    monkeypatch.setattr(
+        alerts.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("93.184.216.34", 0))],
+    )
+    with pytest.raises(ValueError):
+        _validate_alert_target(alert_type, target)
+    assert _build_apprise_url(alert_type, target) == ""
+
+
+def test_build_apprise_url_enforces_hardened_query_params(monkeypatch):
+    import app.services.alerts as alerts
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "alert_allow_private_targets", False)
+    monkeypatch.setattr(
+        alerts.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("93.184.216.34", 0))],
+    )
+    url = _build_apprise_url("generic_webhook", "json://example.com/hook?method=POST")
+    query = parse_qs(urlsplit(url).query)
+    assert query["redirect"] == ["no"]
+    assert query["store"] == ["no"]
+    assert query["verify"] == ["yes"]
+
+
+def test_dns_resolution_failure_fails_closed_except_cloud_ntfy(monkeypatch):
+    import socket
+
+    import app.services.alerts as alerts
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "alert_allow_private_targets", False)
+
+    def _fail_dns(*args, **kwargs):
+        raise socket.gaierror("temporary failure in name resolution")
+
+    monkeypatch.setattr(alerts.socket, "getaddrinfo", _fail_dns)
+
+    with pytest.raises(ValueError, match="could not be resolved"):
+        _validate_alert_target("generic_webhook", "json://unresolvable.example/hook")
+    with pytest.raises(ValueError, match="could not be resolved"):
+        _validate_alert_target("ntfy", "ntfy://selfhosted.example/mytopic")
+
+    # Single-segment cloud ntfy://<topic> is NOT a hostname and stays allowed.
+    assert _validate_alert_target("ntfy", "ntfy://my-cloud-topic") == "ntfy://my-cloud-topic"
+
+
+async def test_send_event_alerts_skips_disabled_user(
+    client: AsyncClient, auth_headers: dict, fake_apprise
+):
+    from app.services.alerts import insert_event, send_event_alerts
+
+    async with open_db() as db:
+        cursor = await db.execute("SELECT id FROM users WHERE username = 'admin'")
+        admin_id = (await cursor.fetchone())[0]
+
+    created = await _create(client, auth_headers)
+    try:
+        body = (
+            await client.patch(
+                f"/alerts/{created['id']}", json={"enabled": True}, headers=auth_headers
+            )
+        ).json()
+        assert body["status"] == 0, body
+
+        async with open_db() as db:
+            await db.execute("UPDATE users SET status = 1 WHERE id = ?", (admin_id,))
+            event = await insert_event(db, admin_id, "device_smart_fail", note="disk bad")
+            await db.commit()
+            try:
+                fake_apprise.instances.clear()
+                delivered = await send_event_alerts(
+                    db, admin_id, "device_smart_fail", note="disk bad", event_id=event["id"]
+                )
+                assert delivered is True
+                assert not fake_apprise.instances
+                cur = await db.execute(
+                    "SELECT alert_at FROM events WHERE id = ?", (event["id"],)
+                )
+                assert (await cur.fetchone())["alert_at"] is None
+            finally:
+                await db.execute("UPDATE users SET status = 0 WHERE id = ?", (admin_id,))
+                await db.execute("DELETE FROM events WHERE id = ?", (event["id"],))
+                await db.commit()
+    finally:
+        await _delete(client, auth_headers, created["id"])

@@ -1,3 +1,4 @@
+import math
 import re
 
 from pydantic import field_validator
@@ -35,6 +36,8 @@ class Settings(BaseSettings):
     global_raw_push_base: str = "day"
     global_raw_push_freq: int = 1
     global_raw_push_plain: bool = True
+    # Retention cap for stored raw smartctl snapshots per device (0 = unlimited).
+    max_raw_per_device: int = 90
 
     # Lookback for the "latest sample" query. It only needs to cover a few
     # push intervals; keep it modest so the instant query stays cheap.
@@ -90,18 +93,18 @@ class Settings(BaseSettings):
             raise ValueError("Setting must be >= 1")
         return value
 
-    @field_validator("global_device_per_node")
+    @field_validator("global_device_per_node", "max_raw_per_device")
     @classmethod
     def _validate_non_negative_int(cls, value: int) -> int:
         if value < 0:
-            raise ValueError("GLOBAL_DEVICE_PER_NODE must be >= 0")
+            raise ValueError("Setting must be >= 0")
         return value
 
     @field_validator("victoriametrics_timeout_seconds")
     @classmethod
     def _validate_vm_timeout(cls, value: float) -> float:
-        if value <= 0:
-            raise ValueError("VICTORIAMETRICS_TIMEOUT_SECONDS must be > 0")
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("VICTORIAMETRICS_TIMEOUT_SECONDS must be a finite number > 0")
         return value
 
     @field_validator("global_raw_push_base")

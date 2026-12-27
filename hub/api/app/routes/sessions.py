@@ -46,8 +46,33 @@ def _valid_ip(value: str | None) -> str | None:
         return None
 
 
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+def _is_trusted_proxy_peer(peer: str | None) -> bool:
+    """Only trust proxy headers when the immediate TCP peer is loopback/LAN."""
+    if not peer:
+        return False
+    try:
+        addr = ipaddress.ip_address(peer.strip())
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
+
+
 def _client_ip(request: Request) -> str:
-    if settings.trust_proxy_headers:
+    peer = request.client.host if request.client else None
+    if settings.trust_proxy_headers and _is_trusted_proxy_peer(peer):
         # X-Real-IP is written by the bundled nginx proxy. Prefer it because
         # nginx overwrites an incoming value with $remote_addr.
         real_ip = _valid_ip(request.headers.get("x-real-ip"))
@@ -64,16 +89,11 @@ def _client_ip(request: Request) -> str:
                 if ip:
                     return ip
 
-    return request.client.host if request.client else "unknown"
+    return peer or "unknown"
 
 
 def _login_limit_key(request: Request, username: str) -> str:
     return f"{_client_ip(request)}|{username}"
-
-
-def _record_login_failure(account_key: str, ip_key: str) -> None:
-    _login_limiter.record_failure(account_key)
-    _login_ip_limiter.record_failure(ip_key)
 
 
 @router.post("", response_model=NamedResp("Login", LoginResponse), operation_id="login")
@@ -96,58 +116,68 @@ async def create_session(
 
     key = _login_limit_key(request, username)
     ip_key = _client_ip(request)
-    retry_after = max(
-        _login_limiter.retry_after(key),
-        _login_ip_limiter.retry_after(ip_key),
-    )
-    if retry_after > 0:
-        minutes = max(1, int(retry_after // 60) + 1)
+    # Reserve both rate-limit slots synchronously before yielding to Argon2 so
+    # a burst of concurrent requests cannot bypass the 5-attempt budget.
+    acct_wait = _login_limiter.try_acquire(key)
+    if acct_wait > 0:
+        minutes = max(1, int(acct_wait // 60) + 1)
+        return APIResponse.fail(
+            f"Too many failed login attempts, try again in {minutes} minute(s)",
+            status=1,
+            notify=True,
+        )
+    ip_wait = _login_ip_limiter.try_acquire(ip_key)
+    if ip_wait > 0:
+        _login_limiter.finish_acquire(key, failed=False)
+        minutes = max(1, int(ip_wait // 60) + 1)
         return APIResponse.fail(
             f"Too many failed login attempts, try again in {minutes} minute(s)",
             status=1,
             notify=True,
         )
 
-    cursor = await db.execute(
-        "SELECT * FROM users WHERE username = ?", (username,)
-    )
-    user = await cursor.fetchone()
-    if user is None:
-        # Spend the same Argon2 time as a real account to avoid a timing
-        # side channel that reveals whether the username exists.
-        await asyncio.to_thread(verify_dummy_password, body.password or "")
-        _record_login_failure(key, ip_key)
-        return APIResponse.fail("Invalid credentials", status=1)
-
-    user_dict = dict(user)
-
-    if user_dict.get("status", 0) != 0:
-        await asyncio.to_thread(verify_dummy_password, body.password or "")
-        _record_login_failure(key, ip_key)
-        return APIResponse.fail("Invalid credentials", status=1)
-
-    password_hash = user_dict.get("password_hash")
-    if not password_hash:
-        # No local password set. In private mode a local account without a
-        # password signs in without one; once the owner sets a password
-        # under Settings it becomes required. OAuth-linked accounts must
-        # still use their provider.
-        if user_dict.get("oauth_provider"):
+    failed = True
+    try:
+        cursor = await db.execute(
+            "SELECT * FROM users WHERE username = ?", (username,)
+        )
+        user = await cursor.fetchone()
+        if user is None:
+            # Spend the same Argon2 time as a real account to avoid a timing
+            # side channel that reveals whether the username exists.
             await asyncio.to_thread(verify_dummy_password, body.password or "")
-            _record_login_failure(key, ip_key)
             return APIResponse.fail("Invalid credentials", status=1)
-    else:
-        if not body.password:
-            # Equalize timing and count against rate limiters so probing
-            # passworded usernames with empty passwords cannot enumerate or
-            # bypass rate limits.
-            await asyncio.to_thread(verify_dummy_password, "")
-            _record_login_failure(key, ip_key)
-            return APIResponse.fail("Username and password required", status=1)
-        valid = await asyncio.to_thread(verify_password, password_hash, body.password)
-        if not valid:
-            _record_login_failure(key, ip_key)
+
+        user_dict = dict(user)
+
+        if user_dict.get("status", 0) != 0:
+            await asyncio.to_thread(verify_dummy_password, body.password or "")
             return APIResponse.fail("Invalid credentials", status=1)
+
+        password_hash = user_dict.get("password_hash")
+        if not password_hash:
+            # No local password set. In private mode a local account without a
+            # password signs in without one; once the owner sets a password
+            # under Settings it becomes required. OAuth-linked accounts must
+            # still use their provider.
+            if user_dict.get("oauth_provider"):
+                await asyncio.to_thread(verify_dummy_password, body.password or "")
+                return APIResponse.fail("Invalid credentials", status=1)
+        else:
+            if not body.password:
+                # Equalize timing, count against rate limiters, and return the
+                # same generic error as unknown accounts so probing with an
+                # empty password cannot enumerate existing passworded usernames.
+                await asyncio.to_thread(verify_dummy_password, "")
+                return APIResponse.fail("Invalid credentials", status=1)
+            valid = await asyncio.to_thread(verify_password, password_hash, body.password)
+            if not valid:
+                return APIResponse.fail("Invalid credentials", status=1)
+
+        failed = False
+    finally:
+        _login_limiter.finish_acquire(key, failed=failed)
+        _login_ip_limiter.finish_acquire(ip_key, failed=failed)
 
     # Reset only the per-account bucket; keep the per-IP aggregate window intact
     # so logging into one known account cannot clear a password-spraying IP's budget.

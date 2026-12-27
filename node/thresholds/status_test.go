@@ -97,3 +97,24 @@ func TestScsiThresholds(t *testing.T) {
 		t.Fatalf("expected SCSI grown defects > 0 to fail, got %d", overall)
 	}
 }
+
+func TestAtaNormalizedAboveMaxHighPasses(t *testing.T) {
+	// WD drives report normalized values on a 200-scale (healthy = 200 > maxHigh 100).
+	attrs := map[int]*AtaAttrInput{
+		184: {Value: 200, RawValue: 0, RawString: "0"},
+	}
+	results, overall := ComputeAtaAttributeStatuses(attrs)
+	if results["184"].Status != AttrStatusPassed || overall != SMARTThresholdStatusPassed {
+		t.Fatalf("expected attr 184 normalized=200 to pass, got status=%q overall=%d", results["184"].Status, overall)
+	}
+}
+
+func TestAtaCommandTimeoutTransformInt64(t *testing.T) {
+	attrs := map[int]*AtaAttrInput{
+		188: {Value: 100, RawValue: 5000000000, RawString: "5000000000 0 0"},
+	}
+	PrepareAtaTransformedValues(attrs)
+	if attrs[188].TransformedValue != 5000000000 {
+		t.Fatalf("TransformedValue = %d, want 5000000000", attrs[188].TransformedValue)
+	}
+}

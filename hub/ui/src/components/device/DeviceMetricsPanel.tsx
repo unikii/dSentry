@@ -137,16 +137,22 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
 
   const [speedRange, setSpeedRange] = useState<ChartRange>("day");
   const [speedRaw, setSpeedRaw] = useState<{ write: MetricSample[]; read: MetricSample[] } | null>(null);
+  const [speedFailed, setSpeedFailed] = useState(false);
+  const [speedRetry, setSpeedRetry] = useState(0);
   const [loadingSpeeds, setLoadingSpeeds] = useState(false);
 
   const [usageRange, setUsageRange] = useState<UsageRange>("day");
   const [usageRaw, setUsageRaw] = useState<MetricSample[] | null>(null);
+  const [usageFailed, setUsageFailed] = useState(false);
+  const [usageRetry, setUsageRetry] = useState(0);
   const [loadingUsage, setLoadingUsage] = useState(false);
   const [throughputOpen, setThroughputOpen] = useState(false);
 
   const [historyMetric, setHistoryMetric] = useState<string | null>(null);
   const [historyRange, setHistoryRange] = useState<ChartRange>("month");
   const [historyRaw, setHistoryRaw] = useState<MetricSample[]>([]);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [historyRetry, setHistoryRetry] = useState(0);
   const [loadingHistory, setLoadingHistory] = useState(false);
 
   const hasWrite = useMemo(() => !!latest && latest.total_bytes_written != null, [latest]);
@@ -192,6 +198,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     if (!throughputOpen || !hasTotals) return;
     let cancelled = false;
     setSpeedRaw(null);
+    setSpeedFailed(false);
     setLoadingSpeeds(true);
     const period = RANGE_PERIOD[speedRange];
     const q = (metric: string) =>
@@ -207,7 +214,10 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
         });
       })
       .catch((e) => {
-        if (!cancelled) toastError(e, tStatic("metrics.failedSpeed"));
+        if (!cancelled) {
+          setSpeedFailed(true);
+          toastError(e, tStatic("metrics.failedSpeed"));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingSpeeds(false);
@@ -215,25 +225,30 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     return () => {
       cancelled = true;
     };
-  }, [deviceId, speedRange, throughputOpen, hasTotals, hasWrite, hasRead]);
+  }, [deviceId, speedRange, throughputOpen, hasTotals, hasWrite, hasRead, speedRetry]);
 
   /* ---- per-period I/O usage (computed from cumulative counters in the API) ---- */
+  const effectiveUsageRange: UsageRange = usageRange === "hour" && !hourlyUsageEnabled ? "day" : usageRange;
   useEffect(() => {
-    if (!hasTotals || (usageRange === "hour" && !hourlyUsageEnabled)) return;
+    if (!hasTotals) return;
     let cancelled = false;
     setUsageRaw(null);
+    setUsageFailed(false);
     setLoadingUsage(true);
     unwrap<MetricsQueryResult>(
       getDeviceMetrics({
         path: { device_id: deviceId },
-        query: { period: usageRange, metric: "io_usage" },
+        query: { period: effectiveUsageRange, metric: "io_usage" },
       }),
     )
       .then((res) => {
         if (!cancelled) setUsageRaw(res.items ?? []);
       })
       .catch((e) => {
-        if (!cancelled) toastError(e, tStatic("metrics.failedUsage"));
+        if (!cancelled) {
+          setUsageFailed(true);
+          toastError(e, tStatic("metrics.failedUsage"));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingUsage(false);
@@ -241,13 +256,14 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     return () => {
       cancelled = true;
     };
-  }, [deviceId, usageRange, hourlyUsageEnabled, hasTotals]);
+  }, [deviceId, effectiveUsageRange, hasTotals, usageRetry]);
 
   /* ---- single-metric history ---- */
   useEffect(() => {
     if (!historyMetric) return;
     let cancelled = false;
     setHistoryRaw([]);
+    setHistoryFailed(false);
     setLoadingHistory(true);
     unwrap<MetricsQueryResult>(
       getDeviceMetrics({
@@ -259,7 +275,10 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
         if (!cancelled) setHistoryRaw(res.items ?? []);
       })
       .catch((e) => {
-        if (!cancelled) toastError(e, tStatic("metrics.failedHistory"));
+        if (!cancelled) {
+          setHistoryFailed(true);
+          toastError(e, tStatic("metrics.failedHistory"));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingHistory(false);
@@ -267,7 +286,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
     return () => {
       cancelled = true;
     };
-  }, [deviceId, historyMetric, historyRange]);
+  }, [deviceId, historyMetric, historyRange, historyRetry]);
 
   const speeds = useMemo(() => {
     void lang;
@@ -312,7 +331,7 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
             {t("metrics.latest")}
           </p>
           {latest?.time && (
-            <span className="text-muted-foreground text-xs" title={fullLabelFor(sampleTime(latest))}>
+            <span className="text-muted-foreground text-xs" title={sampleTime(latest) > 0 ? fullLabelFor(sampleTime(latest)) : undefined}>
               {formatDateTime(latest.time)}
             </span>
           )}
@@ -338,19 +357,26 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
           {visibleMetrics.map((f) => {
             const raw = toNum(latest?.[f.name]);
+            const chartable = isChartable(f.name);
             return (
-              <div key={f.name} className={cn("panel group p-3 sm:p-4", isChartable(f.name) && "panel-hover")} title={f.description}>
-                <p className="text-muted-foreground pr-5 text-xs">{f.label}</p>
+              <div key={f.name} className={cn("panel relative p-3 sm:p-4", chartable && "panel-hover")} title={f.description}>
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-muted-foreground text-xs">{f.label}</p>
+                  {chartable && (
+                    <button
+                      type="button"
+                      aria-label={t("metrics.showHistory", { name: f.label })}
+                      title={t("metrics.showHistory", { name: f.label })}
+                      className="text-muted-foreground hover:text-primary hover:bg-primary/10 -mt-1 -mr-1 rounded-md p-1 transition-colors"
+                      onClick={() => setHistoryMetric(f.name)}
+                    >
+                      <ChartColumn className="size-4" />
+                    </button>
+                  )}
+                </div>
                 <p className="mt-1.5 break-words text-lg font-semibold tracking-tight">{formatMetricValue(f.name, raw)}</p>
                 {metricUnit(f.name) === "bytes" && raw != null && (
                   <p className="text-muted-foreground mt-1 text-xs" title={t("metrics.siNote")}>{formatSiMetricValue(f.name, raw)}</p>
-                )}
-                {isChartable(f.name) && (
-                  <button type="button" aria-label={t("metrics.showHistory", { name: f.label })}
-                    className="text-muted-foreground hover:text-primary absolute inset-0 rounded-xl hover:bg-primary/3"
-                    onClick={() => setHistoryMetric(f.name)}>
-                    <ChartColumn className="absolute top-4 right-3 size-4" />
-                  </button>
                 )}
               </div>
             );
@@ -371,28 +397,35 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
               ranges={usageTabs}
             />
           </div>
-          <div className="grid gap-4 lg:grid-cols-2">
-            {hasWrite && (
-              <MetricChart
-                title={t("metrics.dataWrittenPer", { unit: t(USAGE_UNIT_KEYS[usageRange]) })}
-                data={usage?.write ?? []}
-                loading={loadingUsage}
-                color="var(--chart-1)"
-                formatValue={formatBytes}
-                formatAxis={(v) => formatBytes(v, 0)}
-              />
-            )}
-            {hasRead && (
-              <MetricChart
-                title={t("metrics.dataReadPer", { unit: t(USAGE_UNIT_KEYS[usageRange]) })}
-                data={usage?.read ?? []}
-                loading={loadingUsage}
-                color="var(--chart-2)"
-                formatValue={formatBytes}
-                formatAxis={(v) => formatBytes(v, 0)}
-              />
-            )}
-          </div>
+          {usageFailed ? (
+            <div className="panel text-muted-foreground flex flex-col items-center gap-3 p-8 text-sm">
+              {t("metrics.failedUsage")}
+              <Button variant="outline" size="sm" onClick={() => setUsageRetry(n => n + 1)}>{t("common.retry")}</Button>
+            </div>
+          ) : (
+            <div className="grid gap-4 lg:grid-cols-2">
+              {hasWrite && (
+                <MetricChart
+                  title={t("metrics.dataWrittenPer", { unit: t(USAGE_UNIT_KEYS[effectiveUsageRange]) })}
+                  data={usage?.write ?? []}
+                  loading={loadingUsage}
+                  color="var(--chart-1)"
+                  formatValue={formatBytes}
+                  formatAxis={(v) => formatBytes(v, 0)}
+                />
+              )}
+              {hasRead && (
+                <MetricChart
+                  title={t("metrics.dataReadPer", { unit: t(USAGE_UNIT_KEYS[effectiveUsageRange]) })}
+                  data={usage?.read ?? []}
+                  loading={loadingUsage}
+                  color="var(--chart-2)"
+                  formatValue={formatBytes}
+                  formatAxis={(v) => formatBytes(v, 0)}
+                />
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -411,28 +444,35 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
                 </p>
                 <RangeTabs value={speedRange} onChange={setSpeedRange} />
               </div>
-              <div className="grid gap-4 lg:grid-cols-2">
-                {hasWrite && (
-                  <MetricChart
-                    title={t("metrics.writeSpeed")}
-                    data={speeds?.write ?? []}
-                    loading={loadingSpeeds}
-                    color="var(--chart-1)"
-                    formatValue={formatSpeed}
-                    formatAxis={(v) => `${formatBytes(v, 0)}/s`}
-                  />
-                )}
-                {hasRead && (
-                  <MetricChart
-                    title={t("metrics.readSpeed")}
-                    data={speeds?.read ?? []}
-                    loading={loadingSpeeds}
-                    color="var(--chart-2)"
-                    formatValue={formatSpeed}
-                    formatAxis={(v) => `${formatBytes(v, 0)}/s`}
-                  />
-                )}
-              </div>
+              {speedFailed ? (
+                <div className="panel text-muted-foreground flex flex-col items-center gap-3 p-8 text-sm">
+                  {t("metrics.failedSpeed")}
+                  <Button variant="outline" size="sm" onClick={() => setSpeedRetry(n => n + 1)}>{t("common.retry")}</Button>
+                </div>
+              ) : (
+                <div className="grid gap-4 lg:grid-cols-2">
+                  {hasWrite && (
+                    <MetricChart
+                      title={t("metrics.writeSpeed")}
+                      data={speeds?.write ?? []}
+                      loading={loadingSpeeds}
+                      color="var(--chart-1)"
+                      formatValue={formatSpeed}
+                      formatAxis={(v) => `${formatBytes(v, 0)}/s`}
+                    />
+                  )}
+                  {hasRead && (
+                    <MetricChart
+                      title={t("metrics.readSpeed")}
+                      data={speeds?.read ?? []}
+                      loading={loadingSpeeds}
+                      color="var(--chart-2)"
+                      formatValue={formatSpeed}
+                      formatAxis={(v) => `${formatBytes(v, 0)}/s`}
+                    />
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -443,14 +483,21 @@ export function DeviceMetricsPanel({ deviceId, pushInterval }: DeviceMetricsPane
           <DialogContent aria-describedby={undefined} className="sm:max-w-2xl">
             <DialogTitle className="pr-6">{t("metrics.history", { name: metricLabel(historyMetric) })}</DialogTitle>
             <RangeTabs value={historyRange} onChange={setHistoryRange} />
-          <MetricChart
-            title={metricLabel(historyMetric)}
-            data={history}
-            loading={loadingHistory}
-            color="var(--chart-3)"
-            formatValue={(v) => formatMetricValue(historyMetric, v)}
-            formatAxis={(v) => formatAxisValue(historyMetric, v)}
-          />
+            {historyFailed ? (
+              <div className="panel text-muted-foreground flex flex-col items-center gap-3 p-8 text-sm">
+                {t("metrics.failedHistory")}
+                <Button variant="outline" size="sm" onClick={() => setHistoryRetry(n => n + 1)}>{t("common.retry")}</Button>
+              </div>
+            ) : (
+              <MetricChart
+                title={metricLabel(historyMetric)}
+                data={history}
+                loading={loadingHistory}
+                color="var(--chart-3)"
+                formatValue={(v) => formatMetricValue(historyMetric, v)}
+                formatAxis={(v) => formatAxisValue(historyMetric, v)}
+              />
+            )}
           </DialogContent>
         </Dialog>
       )}

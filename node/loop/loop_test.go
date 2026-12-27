@@ -760,7 +760,7 @@ func TestFlushOutboxSendsOneMetricsBatchPerInterval(t *testing.T) {
 
 	// Non-metrics flush must leave both metrics entries alone, but still
 	// deliver the event.
-	if sent := pl.flushOutbox(context.Background(), false, true); sent {
+	if sent, _ := pl.flushOutbox(context.Background(), false, true); sent {
 		t.Fatal("non-metrics flush reported a metrics delivery")
 	}
 	if got := metricsPushes.Load(); got != 0 {
@@ -778,7 +778,7 @@ func TestFlushOutboxSendsOneMetricsBatchPerInterval(t *testing.T) {
 	}
 
 	// Each interval flushes exactly one metrics batch.
-	if sent := pl.flushOutbox(context.Background(), true, true); !sent {
+	if sent, _ := pl.flushOutbox(context.Background(), true, true); !sent {
 		t.Fatal("metrics flush did not report its delivery")
 	}
 	if got := metricsPushes.Load(); got != 1 {
@@ -792,7 +792,7 @@ func TestFlushOutboxSendsOneMetricsBatchPerInterval(t *testing.T) {
 		t.Fatalf("outbox after first interval = %+v, want 1 entry", state.Outbox)
 	}
 
-	if sent := pl.flushOutbox(context.Background(), true, true); !sent {
+	if sent, _ := pl.flushOutbox(context.Background(), true, true); !sent {
 		t.Fatal("second metrics flush did not report its delivery")
 	}
 	if got := metricsPushes.Load(); got != 2 {
@@ -1122,14 +1122,15 @@ func TestDuePreFlushLeavesRawsForLiveCycle(t *testing.T) {
 	}
 	pl := New(api.NewClient(server.URL, "test-key", false), &config.Config{}, sm, scanner.New(&config.Config{}), 1)
 
-	if pl.flushOutbox(context.Background(), false, false) {
-		t.Fatal("pre-cycle flush reported a delivery")
+	if sent, err := pl.flushOutbox(context.Background(), false, false); sent || err != nil {
+		t.Fatalf("pre-cycle flush = (%v, %v), want (false, nil)", sent, err)
 	}
 	if rawPushes.Load() != 0 {
 		t.Fatalf("raw pushes before live cycle = %d, want 0", rawPushes.Load())
 	}
-	if pl.flushOutbox(context.Background(), false, true) != false {
+	if sent, err := pl.flushOutbox(context.Background(), false, true); sent || err != nil {
 		// flushOutbox returns whether metrics were flushed, not raws.
+		t.Fatalf("raw-only flush = (%v, %v), want (false, nil)", sent, err)
 	}
 	if rawPushes.Load() != 1 {
 		t.Fatalf("raw pushes = %d, want 1 once raws are allowed", rawPushes.Load())
@@ -1443,5 +1444,122 @@ func TestEvictOutboxPreservesEventsOverMetrics(t *testing.T) {
 	}
 	if !foundEvent {
 		t.Fatal("critical event was evicted ahead of metrics entries")
+	}
+}
+
+// TestDeliverQuarantinesPoisonMetricsAndDeliversLive verifies a permanently
+// rejected queued metrics entry does not block live metrics delivery and is
+// dropped after maxPoisonAttempts.
+func TestDeliverQuarantinesPoisonMetricsAndDeliversLive(t *testing.T) {
+	oldLog := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(oldLog)
+
+	var liveDelivered atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "poison-hash") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"status":1,"message":"bad metric payload"}`))
+			return
+		}
+		liveDelivered.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":0,"message":""}`))
+	}))
+	defer server.Close()
+
+	sm := config.NewStateManager(filepath.Join(t.TempDir(), "state.json"))
+	state := &types.NodeState{
+		NodeID:  1,
+		Devices: map[string]types.DeviceState{},
+		Outbox: []types.OutboxEntry{{
+			Kind:    types.OutboxKindMetrics,
+			At:      "2026-01-01T00:00:00Z",
+			Payload: mustJSON(t, []any{map[string]any{"device_hash": "poison-hash"}}),
+		}},
+	}
+	if err := sm.Save(state); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := New(api.NewClient(server.URL, "test-key", false), &config.Config{}, sm, scanner.New(&config.Config{}), 1)
+	for i := 0; i < outboxMaxAttempts; i++ {
+		loaded, err := sm.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pl.deliver(context.Background(), &cycleData{
+			state:   loaded,
+			metrics: []any{map[string]any{"device_hash": "healthy-hash"}},
+		}); err != nil {
+			t.Fatalf("deliver attempt %d returned unexpected error: %v", i+1, err)
+		}
+	}
+
+	if got := liveDelivered.Load(); got != outboxMaxAttempts {
+		t.Fatalf("live metrics deliveries = %d, want %d", got, outboxMaxAttempts)
+	}
+	finalState, err := sm.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(finalState.Outbox) != 0 {
+		t.Fatalf("expected poison entry quarantined after %d attempts, got %+v", outboxMaxAttempts, finalState.Outbox)
+	}
+}
+
+// TestStandbySkippedDeviceDoesNotEmitDeviceMissing ensures drives in standby
+// mode (skipped by smartctl -n standby) do not fire false device_missing alerts.
+func TestStandbySkippedDeviceDoesNotEmitDeviceMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper unavailable on Windows")
+	}
+
+	oldLog := log.Writer()
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(oldLog)
+
+	script := filepath.Join(t.TempDir(), "fake-standby-smartctl.sh")
+	body := `#!/bin/sh
+case "$*" in
+  *--scan*)
+    echo '{"devices":[{"name":"/dev/sda","type":"sat"}]}'
+    exit 0
+    ;;
+  *)
+    echo '{"power_mode":{"name":"STANDBY"},"smartctl":{"exit_status":2,"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}'
+    exit 2
+    ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Commands: config.CommandsConfig{
+		SmartctlBin:      script,
+		MetricsScanArgs:  "--scan --json",
+		MetricsSmartArgs: "-x --json -n standby",
+	}}
+	sm := config.NewStateManager(filepath.Join(t.TempDir(), "state.json"))
+	if err := sm.Save(&types.NodeState{
+		NodeID: 1,
+		Devices: map[string]types.DeviceState{
+			"standby-hash": {DeviceID: 9, DeviceName: "sda"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pl := New(api.NewClient("http://127.0.0.1:1", "test-key", false), cfg, sm, scanner.New(cfg), 1)
+	cycle, err := pl.collect(context.Background(), collectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range cycle.events {
+		if ev.EventType == types.EventTypeDeviceMissing {
+			t.Fatalf("standby device must not trigger device_missing event: %+v", ev)
+		}
 	}
 }

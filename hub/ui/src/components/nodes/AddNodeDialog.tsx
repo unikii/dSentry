@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
 import { API_ENDPOINT, GITHUB_REPO, unwrap } from "@/lib/api";
+import { buildInstallCommands } from "@/lib/install-commands";
 import { toastError } from "@/lib/toast";
 
 interface AddNodeDialogProps {
@@ -78,11 +79,11 @@ export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
 
   const local = /^(?:https?:\/\/)?(?:localhost|127\.[0-9.]+|\[::1\])(?=[:/]|$)/i.test(API_ENDPOINT);
   const pushKey = node?.push_key ?? "";
-  const commands: Record<InstallTab, string> = {
-    linux: `export GITHUB_REPO="${GITHUB_REPO}"; curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install.sh | sudo GITHUB_REPO="$GITHUB_REPO" sh -s -- "${API_ENDPOINT}" "${pushKey}"`,
-    windows: `$env:GITHUB_REPO="${GITHUB_REPO}"; $env:API_ENDPOINT="${API_ENDPOINT}"; $env:PUSH_KEY="${pushKey}"; iwr -useb https://raw.githubusercontent.com/${GITHUB_REPO}/main/scripts/install.ps1 | iex`,
-    manual: `dsnode --api-endpoint ${API_ENDPOINT} --push-key ${pushKey}`,
-  };
+  const commands: Record<InstallTab, string> = buildInstallCommands({
+    githubRepo: GITHUB_REPO,
+    apiEndpoint: API_ENDPOINT,
+    pushKey,
+  });
   const hints: Record<InstallTab, string> = {
     linux: t("addNode.linuxHint"),
     windows: t("addNode.windowsHint"),
@@ -115,6 +116,8 @@ export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
                     </div>
                     <code className="block text-[12px] leading-relaxed break-all select-all" onCopy={e => {
                       if (showKey) return;
+                      const sel = globalThis.getSelection?.()?.toString() ?? "";
+                      if (sel && !sel.includes("••••••••")) return;
                       e.preventDefault();
                       e.clipboardData.setData("text/plain", commands[key]);
                     }}>

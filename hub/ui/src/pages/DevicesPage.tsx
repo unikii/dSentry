@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, Outlet, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { HardDrive, LayoutGrid, List, Plus, X } from "lucide-react";
 import { archiveDevice, listDevices, unarchiveDevice, type DeviceResponse, type NodeResponse } from "@/client";
 import { EmptyState } from "@/components/EmptyState";
@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { unwrap } from "@/lib/api";
+import { storageGet, storageSet } from "@/lib/storage";
 import { toastError } from "@/lib/toast";
 import { useLanguage } from "@/context/lang-context";
 import { tStatic } from "@/i18n";
@@ -40,10 +41,10 @@ export function DevicesPage() {
   useEffect(() => {
     const controller = new AbortController();
     loadNodes(controller.signal).then(setNodes).catch(e => {
-      if (!controller.signal.aborted) toastError(e, tStatic("devices.failedNodesFilter"));
+      if (!controller.signal.aborted && !deviceId) toastError(e, tStatic("devices.failedNodesFilter"));
     });
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, deviceId]);
   const hosts = useMemo(() => deviceHosts(nodes), [nodes]);
   if (deviceId) return <Outlet context={{ nodeName: hosts.get(Number(deviceId))?.hostname }} />;
   return <Inventory nodes={nodes} hosts={hosts} refreshNodes={() => setRevision(r => r + 1)} />;
@@ -59,7 +60,6 @@ function Inventory({ nodes, hosts, refreshNodes }: InventoryProps) {
   const { t } = useLanguage();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
-  const navigate = useNavigate();
   const page = Math.max(1, parseInt(params.get("page") ?? "", 10) || 1);
   const size = Number(params.get("limit"));
   const limit = PAGE_SIZE_OPTIONS.includes(size) ? size : 20;
@@ -71,7 +71,7 @@ function Inventory({ nodes, hosts, refreshNodes }: InventoryProps) {
   const selected = params.get("sort") ?? "";
   const sort = Object.hasOwn(SORT_MAP, selected) ? selected as keyof typeof SORT_MAP : "health";
   const hasFilters = keyword || node !== "all" || type !== "all" || health;
-  const [grid, setGrid] = useState(() => localStorage.getItem("dsentry.devices.view") === "grid");
+  const [grid, setGrid] = useState(() => storageGet("dsentry.devices.view") === "grid");
   const [confirm, setConfirm] = useState<DeviceResponse>();
   const [busy, setBusy] = useState<number>();
 
@@ -130,7 +130,7 @@ function Inventory({ nodes, hosts, refreshNodes }: InventoryProps) {
           {[List, LayoutGrid].map((Icon, i) => (
             <Button key={i} variant="ghost" size="icon-sm" aria-label={t(i ? "devices.grid" : "devices.list")} aria-pressed={grid === !!i}
               className={grid === !!i ? "bg-card text-foreground shadow-xs" : ""}
-              onClick={() => { setGrid(!!i); localStorage.setItem("dsentry.devices.view", i ? "grid" : "list"); }}>
+              onClick={() => { setGrid(!!i); storageSet("dsentry.devices.view", i ? "grid" : "list"); }}>
               <Icon />
             </Button>
           ))}
@@ -139,7 +139,7 @@ function Inventory({ nodes, hosts, refreshNodes }: InventoryProps) {
 
       <div className="mb-5 flex gap-6 border-b">
         {[false, true].map(value => (
-          <button key={String(value)} aria-pressed={archived === value} onClick={() => update("archived", value ? "1" : "")}
+          <button key={String(value)} type="button" aria-pressed={archived === value} onClick={() => update("archived", value ? "1" : "")}
             className={cn("text-muted-foreground flex items-center gap-2 border-b-2 border-transparent px-1 pb-3 text-sm font-medium",
               value === archived && "border-primary text-primary")}>
             {t(value ? "devices.archived" : "devices.active")}
@@ -193,7 +193,7 @@ function Inventory({ nodes, hosts, refreshNodes }: InventoryProps) {
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,320px),1fr))] gap-4">
           {items.map(d => (
             <DeviceCard key={d.id} device={d} nodeName={hosts.get(d.id)?.hostname ?? undefined}
-              onOpen={dev => navigate(`/devices/${dev.id}`, { state: { from: location.pathname + location.search, nodeName: hosts.get(dev.id)?.hostname } })}
+              from={location.pathname + location.search}
               onChanged={patchItem} onArchive={onArchive} archiving={busy !== undefined} />
           ))}
         </div>

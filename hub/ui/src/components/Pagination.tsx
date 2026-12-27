@@ -68,6 +68,7 @@ export function Pagination({ page, pages, total, limit, onPage, onLimit }: Pagin
                   variant={p === page ? "default" : "outline"}
                   size="icon-sm"
                   onClick={() => onPage(p)}
+                  aria-current={p === page ? "page" : undefined}
                   className="min-w-8 font-mono text-xs"
                 >
                   {p}

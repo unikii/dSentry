@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { Activity, HardDrive, Plus, Server, Wifi, WifiOff } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Activity, AlertCircle, HardDrive, Plus, Server, Wifi, WifiOff } from "lucide-react";
 import type { NodeResponse } from "@/client";
 import { EmptyState } from "@/components/EmptyState";
 import { PageHeader } from "@/components/PageHeader";
@@ -15,7 +15,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/context/auth-context";
 import { useEnvs } from "@/context/envs-context";
 import { useLanguage } from "@/context/lang-context";
-import { formatNumber, isNodeOffline } from "@/lib/format";
+import { tStatic } from "@/i18n";
+import { formatNumber, isNodeOffline, parseUTC } from "@/lib/format";
 import { loadNodes } from "@/lib/fleet";
 import { useNow } from "@/lib/use-now";
 import { toastError } from "@/lib/toast";
@@ -40,24 +41,29 @@ export function NodesPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [nodes, setNodes] = useState<NodeResponse[]>();
   const [failed, setFailed] = useState(false);
+  const requestIdRef = useRef(0);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const reqId = ++requestIdRef.current;
     try {
       const items = await loadNodes(signal);
-      if (signal?.aborted) return;
+      if (signal?.aborted || reqId !== requestIdRef.current) return;
       setNodes(items);
       setFailed(false);
     } catch (e) {
-      if (signal?.aborted) return;
+      if (signal?.aborted || reqId !== requestIdRef.current) return;
       setFailed(true);
-      toastError(e, t("nodes.failedLoad"));
+      toastError(e, tStatic("nodes.failedLoad"));
     }
-  }, [t]);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     void refresh(controller.signal);
-    return () => controller.abort();
+    return () => {
+      requestIdRef.current += 1;
+      controller.abort();
+    };
   }, [refresh]);
 
   const nodeLimit = user?.node_limit ?? envs?.global_node_per_user ?? 20;
@@ -72,7 +78,7 @@ export function NodesPage() {
   const filtered = (nodes ?? []).filter(n =>
     (status === "all" || offline(n) === (status === "offline")) &&
     terms.every(term => [n.hostname, n.host_os, ...(n.tags ?? [])].some(v => v?.toLowerCase().includes(term)))
-  ).sort((a, b) => (a[field] ?? "").localeCompare(b[field] ?? "") * direction);
+  ).sort((a, b) => ((parseUTC(a[field])?.getTime() ?? 0) - (parseUTC(b[field])?.getTime() ?? 0)) * direction);
   const pages = Math.ceil(filtered.length / limit);
   const current = Math.min(page, pages || 1);
   const items = filtered.slice((current - 1) * limit, current * limit);
@@ -87,7 +93,14 @@ export function NodesPage() {
         </Button>
       </PageHeader>
 
-      {failed ? (
+      {failed && nodes && (
+        <div role="alert" className="bg-destructive/10 text-destructive mb-4 flex items-center justify-between gap-3 rounded-xl px-4 py-2.5 text-sm">
+          <span className="flex items-center gap-2"><AlertCircle className="size-4 shrink-0" />{t("nodes.failedLoad")}</span>
+          <Button variant="outline" size="sm" onClick={() => refresh()}>{t("common.retry")}</Button>
+        </div>
+      )}
+
+      {failed && !nodes ? (
         <EmptyState icon={Server} title={t("nodes.failedLoad")} action={<Button onClick={() => refresh()}>{t("common.retry")}</Button>} />
       ) : !nodes ? <Skeleton className="h-72" /> : !nodes.length ? (
         <EmptyState icon={Server} title={t("nodes.emptyTitle")} description={t("nodes.emptyDesc")} />

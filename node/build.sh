@@ -6,7 +6,8 @@ BUILD_NUM_FILE="$SCRIPT_DIR/.buildnum"
 DIST_DIR="$SCRIPT_DIR/dist"
 
 if [[ -f "$BUILD_NUM_FILE" ]]; then
-  BUILD_NUM=$(($(cat "$BUILD_NUM_FILE") + 1))
+  RAW_NUM="$(tr -dc '0-9' < "$BUILD_NUM_FILE")"
+  BUILD_NUM=$((${RAW_NUM:-0} + 1))
 else
   BUILD_NUM=1
 fi
@@ -27,8 +28,11 @@ build_one() {
 	local out="$DIST_DIR/dsnode-${goos}-${goarch}${ext}"
 
 	echo "  ${goos}/${goarch}${goarm:+v${goarm}} -> ${out}"
-	CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" \
-		go build -ldflags="${LDFLAGS}" -o "$out" "$SCRIPT_DIR"
+	(
+		cd "$SCRIPT_DIR"
+		CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" \
+			go build -ldflags="${LDFLAGS}" -o "$out" .
+	)
 }
 
 echo "==> dsnode v${VERSION}"

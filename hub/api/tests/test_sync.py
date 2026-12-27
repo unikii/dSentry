@@ -1,5 +1,6 @@
 """Repository-level generated-artifact consistency checks."""
 
+import json
 from pathlib import Path
 
 
@@ -12,4 +13,14 @@ def test_vendored_metrics_schema_matches_source():
     assert source.read_bytes() == vendored.read_bytes(), (
         "hub/ui/src/lib/metrics-schema.json is out of sync with "
         "schemas/metrics_schema.json"
+    )
+
+
+def test_openapi_snapshot_matches_live_app():
+    from app.main import app
+
+    snapshot_path = REPO_ROOT / "hub" / "ui" / "openapi.json"
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert app.openapi() == snapshot, (
+        "hub/ui/openapi.json is out of sync with FastAPI app.openapi()"
     )

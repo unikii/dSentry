@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import logging
 import random
 import secrets
@@ -17,8 +19,10 @@ from app.database import write_tx
 from app.dependencies import get_db
 from app.models.common import APIResponse, NamedResp
 from app.models.user import LoginResponse
+from app.routes.sessions import _client_ip
 from app.services.alerts import create_alert
 from app.services.node import get_effective_limits
+from app.services.ratelimit import LoginRateLimiter
 from app.services.session_service import create_session
 from app.utils import build_user_response, normalize_username
 
@@ -27,8 +31,11 @@ router = APIRouter(prefix="/oauth", tags=["oauth"])
 logger = logging.getLogger("dsentry.oauth")
 
 OAUTH_STATE_COOKIE = "dsentry_oauth_state"
+OAUTH_PKCE_COOKIE = "dsentry_oauth_pkce"
 OAUTH_STATE_MAX_AGE = 600
 _OAUTH_HTTP_TIMEOUT = 15.0
+
+_oauth_ip_limiter = LoginRateLimiter(max_failures=30, window_seconds=15 * 60)
 
 _OAUTH_ENDPOINTS = {
     "github": {
@@ -98,17 +105,27 @@ ALLOWED_REDIRECT_ORIGINS = _parse_origins_csv(settings.oauth_allowed_origins)
 
 
 def _validate_redirect_uri(uri: str) -> bool:
-    parsed = _parse_origin(uri)
-    if parsed is None:
+    parsed_origin = _parse_origin(uri)
+    if parsed_origin is None:
+        return False
+    split = urlsplit(uri)
+    if split.query or split.fragment or ".." in split.path.split("/"):
+        return False
+    if not (split.path == "/oauth/callback" or split.path.startswith("/oauth/callback/")):
         return False
     return (
-        parsed in ALLOWED_REDIRECT_ORIGINS
-        or parsed in _parse_origins_csv(settings.oauth_allowed_origins)
+        parsed_origin in ALLOWED_REDIRECT_ORIGINS
+        or parsed_origin in _parse_origins_csv(settings.oauth_allowed_origins)
     )
 
 
+def _pkce_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
 def _random_username() -> str:
-    return "".join(random.choices(string.ascii_lowercase, k=10))
+    return "".join(secrets.choice(string.ascii_lowercase) for _ in range(10))
 
 
 def _sign_state(provider: str, redirect_uri: str, nonce: str) -> str:
@@ -123,7 +140,12 @@ def _sign_state(provider: str, redirect_uri: str, nonce: str) -> str:
 
 def _verify_state(token: str, provider: str) -> dict | None:
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "provider", "nonce", "redirect_uri"]},
+        )
         if payload.get("provider") != provider:
             return None
         return payload
@@ -141,7 +163,11 @@ def _state_matches_cookie(state_data: dict, cookie_nonce: str | None) -> bool:
 
 
 @router.get("/providers/{provider}/login", operation_id="oauth_login")
-async def oauth_login(provider: str, redirect_uri: str = Query(...)):
+async def oauth_login(request: Request, provider: str, redirect_uri: str = Query(...)):
+    ip_key = _client_ip(request)
+    if _oauth_ip_limiter.retry_after(ip_key) > 0:
+        return APIResponse.fail("Too many OAuth requests, please try again later", status=1, notify=True)
+
     # In private mode the UI hides OAuth buttons; enforce the same rule on the
     # API so configured provider credentials cannot silently become a public
     # sign-up path.
@@ -150,13 +176,16 @@ async def oauth_login(provider: str, redirect_uri: str = Query(...)):
 
     cfg = _get_oauth_config(provider)
     if not cfg:
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail(f"Unknown provider: {provider}", status=1)
     if not cfg["client_id"] or not cfg["client_secret"]:
         return APIResponse.fail(f"{provider} OAuth is not configured", status=1)
     if not _validate_redirect_uri(redirect_uri):
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail("Invalid redirect_uri", status=1)
 
     nonce = secrets.token_urlsafe(32)
+    code_verifier = secrets.token_urlsafe(48)
     state = _sign_state(provider, redirect_uri, nonce)
 
     params = {
@@ -165,14 +194,26 @@ async def oauth_login(provider: str, redirect_uri: str = Query(...)):
         "scope": cfg["scope"],
         "response_type": "code",
         "state": state,
+        "code_challenge": _pkce_challenge(code_verifier),
+        "code_challenge_method": "S256",
     }
+    is_https = urlsplit(redirect_uri).scheme.lower() == "https"
     redirect = RedirectResponse(f"{cfg['authorize_url']}?{urlencode(params)}")
     redirect.set_cookie(
         OAUTH_STATE_COOKIE,
         nonce,
         max_age=OAUTH_STATE_MAX_AGE,
         httponly=True,
-        secure=urlsplit(redirect_uri).scheme.lower() == "https",
+        secure=is_https,
+        samesite="lax",
+        path="/",
+    )
+    redirect.set_cookie(
+        OAUTH_PKCE_COOKIE,
+        code_verifier,
+        max_age=OAUTH_STATE_MAX_AGE,
+        httponly=True,
+        secure=is_https,
         samesite="lax",
         path="/",
     )
@@ -193,28 +234,40 @@ async def oauth_callback(
     redirect_uri: str = Query(...),
     db=Depends(get_db),
 ):
+    ip_key = _client_ip(request)
+    if _oauth_ip_limiter.retry_after(ip_key) > 0:
+        return APIResponse.fail("Too many OAuth requests, please try again later", status=1, notify=True)
+
     cfg = _get_oauth_config(provider)
     if not cfg:
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail(f"Unknown provider: {provider}", status=1)
     if not cfg["client_id"] or not cfg["client_secret"]:
         return APIResponse.fail(f"{provider} OAuth is not configured", status=1)
 
     state_data = _verify_state(state, provider)
     if state_data is None:
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail("Invalid state parameter — possible CSRF attack", status=1)
 
     if not _state_matches_cookie(state_data, request.cookies.get(OAUTH_STATE_COOKIE)):
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail("Invalid OAuth session — please try signing in again", status=1)
 
-    response.delete_cookie(OAUTH_STATE_COOKIE, path="/")
+    code_verifier = request.cookies.get(OAUTH_PKCE_COOKIE)
+    is_https = urlsplit(redirect_uri).scheme.lower() == "https"
+    response.delete_cookie(OAUTH_STATE_COOKIE, path="/", httponly=True, secure=is_https, samesite="lax")
+    response.delete_cookie(OAUTH_PKCE_COOKIE, path="/", httponly=True, secure=is_https, samesite="lax")
 
     if settings.run_mode != "public":
         return APIResponse.fail("OAuth sign-in is disabled in private mode", status=1)
 
     if not _validate_redirect_uri(redirect_uri):
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail("Invalid redirect_uri", status=1)
 
     if state_data.get("redirect_uri") != redirect_uri:
+        _oauth_ip_limiter.record_failure(ip_key)
         return APIResponse.fail("redirect_uri mismatch", status=1)
 
     try:
@@ -226,6 +279,8 @@ async def oauth_callback(
                 "code": code,
                 "redirect_uri": state_data["redirect_uri"],
             }
+            if code_verifier:
+                token_payload["code_verifier"] = code_verifier
             token_resp = await client.post(
                 cfg["token_url"],
                 data=token_payload,

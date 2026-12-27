@@ -118,7 +118,9 @@ async def test_login_missing_password_rejected_for_passworded_account(
     resp = await client.post("/sessions", json={"username": "admin", "password": None})
     body = resp.json()
     assert body["status"] == 1
-    assert body["message"] == "Username and password required"
+    # Must match the generic error for unknown accounts so empty-password
+    # probes cannot enumerate existing passworded usernames.
+    assert body["message"] == "Invalid credentials"
 
 
 async def test_public_mode_rejects_password_login(

@@ -1,6 +1,9 @@
 package smartctl
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestComputeMetaHashIncludesHealthStatus(t *testing.T) {
 	meta := &DeviceMeta{
@@ -149,5 +152,93 @@ func TestComputeDeviceHashPrefersLogicalUnitIDOverFallback(t *testing.T) {
 	h2 := ComputeDeviceHash(output, "host:/dev/sdb")
 	if h1 != h2 {
 		t.Fatal("LogicalUnitID should take precedence over OS-specific fallback")
+	}
+}
+
+func TestATASSDWearZeroMeans100PercentUsed(t *testing.T) {
+	zero := 0
+	output := &SmartctlOutput{
+		Device:       DeviceInfo{Protocol: "ATA"},
+		RotationRate: &zero,
+		ATASMARTAttributes: &ATASMARTAttributes{Table: []ATASMARTAttribute{
+			{ID: 177, Name: "Wear_Leveling_Count", Value: 0},
+		}},
+	}
+	metrics, err := (&ATASSDParser{}).ParseMetrics(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.WearLevelPct == nil || *metrics.WearLevelPct != 100 {
+		t.Fatalf("WearLevelPct = %v, want 100", metrics.WearLevelPct)
+	}
+}
+
+func TestATATransferUnitBytesFromAttrName(t *testing.T) {
+	mkAttr := func(id int, name string, raw int64) ATASMARTAttribute {
+		return ATASMARTAttribute{ID: id, Name: name, Raw: struct {
+			Value  int64  `json:"value"`
+			String string `json:"string"`
+		}{Value: raw}}
+	}
+	output := &SmartctlOutput{
+		LogicalBlockSize: 512,
+		ATASMARTAttributes: &ATASMARTAttributes{Table: []ATASMARTAttribute{
+			mkAttr(241, "Host_Writes_32MiB", 4),
+			mkAttr(242, "Host_Reads_GiB", 2),
+		}},
+	}
+	metrics, err := (&ATASSDParser{}).ParseMetrics(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWritten := int64(4 * 32 * 1024 * 1024)
+	wantRead := int64(2 * 1024 * 1024 * 1024)
+	if metrics.TotalBytesWritten == nil || *metrics.TotalBytesWritten != wantWritten {
+		t.Fatalf("TotalBytesWritten = %v, want %d", metrics.TotalBytesWritten, wantWritten)
+	}
+	if metrics.TotalBytesRead == nil || *metrics.TotalBytesRead != wantRead {
+		t.Fatalf("TotalBytesRead = %v, want %d", metrics.TotalBytesRead, wantRead)
+	}
+}
+
+func TestSCSIGigabytesNAOmittedAndUnitsHonored(t *testing.T) {
+	var na SCSIGigabytes
+	if err := json.Unmarshal([]byte(`"N/A"`), &na); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := na.Bytes(); ok {
+		t.Fatalf("expected invalid bytes for N/A, got %d", v)
+	}
+
+	tb := SCSIGigabytes{Value: 2.5, Units: "TB", Valid: true}
+	got, ok := tb.Bytes()
+	want := int64(2.5 * 1_000_000_000_000)
+	if !ok || got != want {
+		t.Fatalf("TB.Bytes() = (%d, %v), want (%d, true)", got, ok, want)
+	}
+}
+
+func TestSCSITempSentinel255Ignored(t *testing.T) {
+	output := &SmartctlOutput{
+		Device:          DeviceInfo{Protocol: "SCSI"},
+		SCSITemperature: &SCSITemperature{Current: 255},
+	}
+	metrics, err := (&SCSIHDDParser{}).ParseMetrics(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.TemperatureCelsius != nil {
+		t.Fatalf("expected 255 sentinel temperature to be omitted, got %v", *metrics.TemperatureCelsius)
+	}
+}
+
+func TestIsStandbyOutput(t *testing.T) {
+	standbyJSON := []byte(`{"power_mode":{"name":"STANDBY"},"smartctl":{"exit_status":2,"messages":[{"string":"Device is in STANDBY mode, exit(2)"}]}}`)
+	if !IsStandbyOutput(standbyJSON) {
+		t.Fatal("expected standby output to be detected")
+	}
+	activeJSON := []byte(`{"power_mode":{"name":"ACTIVE or IDLE"},"smartctl":{"exit_status":0}}`)
+	if IsStandbyOutput(activeJSON) {
+		t.Fatal("did not expect active output to be classified as standby")
 	}
 }

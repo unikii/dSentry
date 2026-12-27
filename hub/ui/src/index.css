@@ -59,7 +59,7 @@
   --popover-foreground: var(--foreground);
   --primary: #ca410f;
   --primary-foreground: white;
-  --action: #da4917;
+  --action: #ca410f;
   --secondary: #edf1f6;
   --secondary-foreground: var(--foreground);
   --muted: var(--secondary);
@@ -92,6 +92,7 @@
   --card: #141f32;
   --popover: #1a273c;
   --primary: #ff976c;
+  --primary-foreground: #231007;
   --secondary: #243249;
   --muted-foreground: #a4b4ca;
   --accent: #273951;

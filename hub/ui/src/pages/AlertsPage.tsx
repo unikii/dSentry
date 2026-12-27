@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Bell, Loader2, Mail, MessageCircle, MessageSquare, Plus, Radio, Send, Smartphone, Trash2, Users, Webhook, Zap } from "lucide-react";
 import {
   createAlert,
@@ -36,6 +36,7 @@ import { tStatic } from "@/i18n";
 import { unwrap } from "@/lib/api";
 import { MAX_ENABLED_ALERTS, ALERT_TYPES, ALERT_TYPE_KEYS } from "@/lib/constants";
 import { formatRelative } from "@/lib/format";
+import { useNow } from "@/lib/use-now";
 import { toastError, toastOk } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
@@ -72,11 +73,13 @@ const ALERT_TONES: Record<string, string> = {
 export function AlertsPage() {
   const { t } = useLanguage();
   const { envs } = useEnvs();
+  const now = useNow();
   const [items, setItems] = useState<AlertResponse[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<AlertResponse | null>(null);
   const [busyActions, setBusyActions] = useState<Record<number, "toggle" | "test" | "delete">>({});
+  const requestIdRef = useRef(0);
 
   const setRowBusy = (id: number, action: "toggle" | "test" | "delete" | null) => {
     setBusyActions((prev) => {
@@ -96,11 +99,14 @@ export function AlertsPage() {
   const [adding, setAdding] = useState(false);
 
   const load = useCallback(async () => {
+    const id = ++requestIdRef.current;
     try {
       const res = await unwrap(listAlerts());
+      if (id !== requestIdRef.current) return;
       setItems(res);
       setLoadError(null);
     } catch (e) {
+      if (id !== requestIdRef.current) return;
       setLoadError(e instanceof Error ? e.message : tStatic("alerts.failedLoad"));
       toastError(e, tStatic("alerts.failedLoad"));
     }
@@ -238,7 +244,7 @@ export function AlertsPage() {
             return (
               <div
                 key={n.id}
-                className="panel flex flex-wrap items-start gap-4 p-5 sm:items-center"
+                className="panel group flex flex-wrap items-start gap-4 p-5 sm:items-center"
               >
                 <span className={cn("flex size-11 shrink-0 items-center justify-center rounded-xl border", tone)}>
                   <Icon className="size-5" strokeWidth={1.7} />
@@ -263,7 +269,7 @@ export function AlertsPage() {
                   <p className="text-muted-foreground mt-1.5 truncate font-mono text-xs" title={n.alert_target}>
                     {n.alert_target}
                   </p>
-                  <p className="text-muted-foreground mt-1 text-xs">{t("alerts.added", { when: formatRelative(n.add_at) })}</p>
+                  <p className="text-muted-foreground mt-1 text-xs">{t("alerts.added", { when: formatRelative(n.add_at, now) })}</p>
                 </div>
 
                 <div className="flex w-full items-center justify-end gap-1.5 border-t border-border/40 pt-3 sm:w-auto sm:border-0 sm:pt-0">

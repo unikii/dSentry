@@ -148,3 +148,67 @@ func TestRegisterNodeReturnsNilResponseOnAPIError(t *testing.T) {
 		t.Fatalf("APIStatus() = %d, want %d", got, types.StatusNodeNotRegistered)
 	}
 }
+
+func TestCheckRedirectBlocksHTTPSDowngradeAndStripsCrossHostAuth(t *testing.T) {
+	client := NewClient("https://hub.example", "secret-key", false)
+	if client.HTTP.CheckRedirect == nil {
+		t.Fatal("expected CheckRedirect to be configured")
+	}
+
+	prev, _ := http.NewRequest(http.MethodGet, "https://hub.example/nodes/1/configs", nil)
+	prev.Header.Set("Authorization", "Bearer secret-key")
+
+	// HTTPS -> HTTP downgrade must be refused.
+	downgrade, _ := http.NewRequest(http.MethodGet, "http://hub.example/nodes/1/configs", nil)
+	if err := client.HTTP.CheckRedirect(downgrade, []*http.Request{prev}); err == nil {
+		t.Fatal("expected HTTPS -> HTTP redirect to be rejected")
+	}
+
+	// Cross-host HTTPS redirect must strip Authorization header.
+	crossHost, _ := http.NewRequest(http.MethodGet, "https://other.example/nodes/1/configs", nil)
+	crossHost.Header.Set("Authorization", "Bearer secret-key")
+	if err := client.HTTP.CheckRedirect(crossHost, []*http.Request{prev}); err != nil {
+		t.Fatalf("unexpected error on cross-host HTTPS redirect: %v", err)
+	}
+	if got := crossHost.Header.Get("Authorization"); got != "" {
+		t.Fatalf("Authorization leaked across hosts: %q", got)
+	}
+}
+
+func TestPushEventsKeepsRawDataInlineWhenDeviceIDZero(t *testing.T) {
+	var eventsField string
+	var hasZeroPart bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		eventsField = r.FormValue("events")
+		if f, _, err := r.FormFile("0"); err == nil {
+			hasZeroPart = true
+			_ = f.Close()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":0,"message":""}`))
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, "key", false)
+	evts := []types.DeviceEvent{
+		{DeviceHash: "h1", DeviceID: 0, EventType: types.EventTypeSmartFail, RawData: []byte("raw-1")},
+		{DeviceHash: "h2", DeviceID: 0, EventType: types.EventTypeSmartFail, RawData: []byte("raw-2")},
+	}
+	if err := client.PushEventsContext(context.Background(), 7, evts); err != nil {
+		t.Fatal(err)
+	}
+	if hasZeroPart {
+		t.Fatal("DeviceID == 0 events must not upload under multipart key '0'")
+	}
+	var decoded []types.DeviceEvent
+	if err := json.Unmarshal([]byte(eventsField), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded) != 2 || string(decoded[0].RawData) != "raw-1" || string(decoded[1].RawData) != "raw-2" {
+		t.Fatalf("expected inline RawData preserved for both DeviceID==0 events, got %+v", decoded)
+	}
+}

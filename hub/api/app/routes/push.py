@@ -39,6 +39,7 @@ from app.services.device import (
 )
 from app.services.metrics_store import resolve_push_metrics
 from app.services.node import compute_push_raw, get_effective_limits
+from app.services.ratelimit import LoginRateLimiter
 from app.utils import device_limit_exceeded, parse_utc_datetime
 
 logger = logging.getLogger("dsentry.routes.push")
@@ -47,6 +48,11 @@ router = APIRouter(prefix="/nodes", tags=["nodes"])
 
 _EVENT_ITEMS = TypeAdapter(list[NodeEventItem])
 _MAX_FORM_JSON_BYTES = 4 * 1024 * 1024
+_MAX_FORM_FILES = MAX_DEVICES_PER_PUSH + 5
+_MAX_FORM_FIELDS = MAX_DEVICES_PER_PUSH + 10
+# Bound event-push bursts per node so a misbehaving or compromised client
+# cannot fill SQLite in a tight loop.
+_event_push_limiter = LoginRateLimiter(max_failures=60, window_seconds=15 * 60)
 
 
 async def _read_form_json(value: Any) -> Any | None:
@@ -213,7 +219,14 @@ async def push_node_raws(
     if "multipart/form-data" not in content_type:
         return APIResponse.fail("Multipart form-data required", status=1)
 
-    form = await request.form()
+    try:
+        form = await request.form(
+            max_files=_MAX_FORM_FILES,
+            max_fields=_MAX_FORM_FIELDS,
+            max_part_size=_MAX_FORM_JSON_BYTES,
+        )
+    except Exception:
+        return APIResponse.fail("Malformed or oversized multipart form", status=1)
     try:
         meta_raw = form.get("meta")
         if meta_raw is None:
@@ -277,11 +290,23 @@ async def push_node_events(
     node: dict = Depends(get_current_node),
     db=Depends(get_db),
 ):
+    node_key = str(node_id)
+    if _event_push_limiter.retry_after(node_key) > 0:
+        return APIResponse.fail("Too many event pushes, try again later", status=1, notify=False)
+    _event_push_limiter.record_failure(node_key)
+
     content_type = request.headers.get("content-type", "")
     if "multipart/form-data" not in content_type:
         return APIResponse.fail("Multipart form-data required", status=1)
 
-    form = await request.form()
+    try:
+        form = await request.form(
+            max_files=_MAX_FORM_FILES,
+            max_fields=_MAX_FORM_FIELDS,
+            max_part_size=_MAX_FORM_JSON_BYTES,
+        )
+    except Exception:
+        return APIResponse.fail("Malformed or oversized multipart form", status=1)
     try:
         events_raw = form.get("events")
         if events_raw is None:
@@ -349,15 +374,19 @@ async def push_node_events(
                     device_id = dev["id"]
                     verified_devices[device_id] = True
 
-            if device_id:
-                # device_id comes from the node's payload: only accept it if
-                # the device belongs to the authenticated user.
-                owned = verified_devices.get(device_id)
-                if owned is None:
-                    owned = await device_owned(db, device_id, user_id)
-                    verified_devices[device_id] = owned
-                if not owned:
+            if device_id is not None:
+                # device_id comes from the node's payload: only accept positive
+                # IDs belonging to the authenticated user (0 would violate the
+                # foreign-key constraint on events.device_id).
+                if device_id <= 0:
                     device_id = None
+                else:
+                    owned = verified_devices.get(device_id)
+                    if owned is None:
+                        owned = await device_owned(db, device_id, user_id)
+                        verified_devices[device_id] = owned
+                    if not owned:
+                        device_id = None
 
             result = await insert_event(
                 db, user_id, event_type,
@@ -369,27 +398,45 @@ async def push_node_events(
                     db, user_id, result["id"], event_type, device_id, note,
                 )
 
-            if device_id:
-                if event_type == "device_smart_fail":
-                    await db.execute(
-                        "UPDATE device SET smart_status = 1 WHERE id = ? AND user_id = ?",
-                        (device_id, user_id),
-                    )
-                elif event_type == "device_smart_success":
-                    await db.execute(
-                        "UPDATE device SET smart_status = 0 WHERE id = ? AND user_id = ?",
-                        (device_id, user_id),
-                    )
-                elif event_type == "device_threshold_warning":
-                    await db.execute(
-                        "UPDATE device SET threshold_status = 1 WHERE id = ? AND user_id = ?",
-                        (device_id, user_id),
-                    )
-                elif event_type == "device_threshold_critical":
-                    await db.execute(
-                        "UPDATE device SET threshold_status = 2 WHERE id = ? AND user_id = ?",
-                        (device_id, user_id),
-                    )
+            if device_id is not None:
+                # Guard status transitions against replayed older outbox events
+                # overwriting a newer device health state. Check the immutable
+                # events table rather than last_event_at (which only tracks
+                # unhandled critical events and is cleared on acknowledgement).
+                if event_type in ("device_smart_fail", "device_smart_success"):
+                    new_smart = 1 if event_type == "device_smart_fail" else 0
+                    if collected_at is not None:
+                        await db.execute(
+                            "UPDATE device SET smart_status = ? WHERE id = ? AND user_id = ? "
+                            "AND NOT EXISTS ("
+                            "  SELECT 1 FROM events WHERE device_id = ? AND user_id = ? "
+                            "  AND event_type IN ('device_smart_fail', 'device_smart_success') "
+                            "  AND datetime(add_at) > datetime(?)"
+                            ")",
+                            (new_smart, device_id, user_id, device_id, user_id, collected_at),
+                        )
+                    else:
+                        await db.execute(
+                            "UPDATE device SET smart_status = ? WHERE id = ? AND user_id = ?",
+                            (new_smart, device_id, user_id),
+                        )
+                elif event_type in ("device_threshold_warning", "device_threshold_critical"):
+                    new_thresh = 1 if event_type == "device_threshold_warning" else 2
+                    if collected_at is not None:
+                        await db.execute(
+                            "UPDATE device SET threshold_status = ? WHERE id = ? AND user_id = ? "
+                            "AND NOT EXISTS ("
+                            "  SELECT 1 FROM events WHERE device_id = ? AND user_id = ? "
+                            "  AND event_type IN ('device_threshold_warning', 'device_threshold_critical') "
+                            "  AND datetime(add_at) > datetime(?)"
+                            ")",
+                            (new_thresh, device_id, user_id, device_id, user_id, collected_at),
+                        )
+                    else:
+                        await db.execute(
+                            "UPDATE device SET threshold_status = ? WHERE id = ? AND user_id = ?",
+                            (new_thresh, device_id, user_id),
+                        )
 
                 # Store at most one raw snapshot per device per event batch.
                 if device_id not in inserted_raw_devices:
@@ -413,9 +460,12 @@ async def push_node_events(
 
 
 async def _bg_send_alerts(event_ids: list[int]) -> None:
-    async with open_db() as db:
-        for event_id in event_ids:
-            await process_pending_event_alerts(db, event_id=event_id, limit=1)
+    try:
+        async with open_db() as db:
+            for event_id in event_ids:
+                await process_pending_event_alerts(db, event_id=event_id, limit=1)
+    except Exception:
+        logger.exception("Background alert delivery failed")
 
 
 @router.post("/{node_id}/metas", response_model=Resp, operation_id="push_metas")

@@ -18,8 +18,9 @@ export function OAuthCallbackPage() {
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   // StrictMode re-runs effects in development. Exchange each single-use
-  // authorization code once, but allow the second effect to await it.
-  const request = useRef<ReturnType<typeof oauthCallback> | null>(null);
+  // authorization code once (keyed by provider+code+state), while allowing
+  // the second effect to await it.
+  const request = useRef<{ key: string; promise: ReturnType<typeof oauthCallback> } | null>(null);
 
   useEffect(() => {
     const oauthError = params.get("error");
@@ -39,16 +40,36 @@ export function OAuthCallbackPage() {
 
     let cancelled = false;
     const redirectUri = `${globalThis.location.origin}/oauth/callback/${p}`;
+    const key = `${p}:${code}:${state}`;
 
-    request.current ??= oauthCallback({
-      path: { provider: p },
-      query: { code, state, redirect_uri: redirectUri },
-    });
-    unwrap(request.current)
+    if (request.current?.key !== key) {
+      request.current = {
+        key,
+        promise: oauthCallback({
+          path: { provider: p },
+          query: { code, state, redirect_uri: redirectUri },
+        }),
+      };
+      // Strip single-use authorization code & state from the browser URL bar.
+      if (globalThis.location.search) {
+        globalThis.history.replaceState(null, "", globalThis.location.pathname);
+      }
+    }
+    unwrap(request.current.promise)
       .then((res) => {
         if (cancelled) return;
+        let dest = "/";
+        try {
+          const saved = sessionStorage.getItem("dsentry.oauth.from");
+          sessionStorage.removeItem("dsentry.oauth.from");
+          if (saved && saved.startsWith("/") && !saved.startsWith("//")) {
+            dest = saved;
+          }
+        } catch {
+          // ignore storage errors
+        }
         signIn(res.token, res.user);
-        navigate("/", { replace: true });
+        navigate(dest, { replace: true });
       })
       .catch((e) => {
         if (cancelled) return;

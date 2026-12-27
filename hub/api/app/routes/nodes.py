@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from app.constants import MAX_KEYWORD_LENGTH
 from app.database import write_tx
@@ -13,6 +13,7 @@ from app.models.node import (
     RegisterNodePayload,
 )
 from app.models.push import RegisterDevicesRequest, RegisterNodeRequest
+from app.routes.sessions import _client_ip
 from app.services.device import register_devices
 from app.services.node import (
     create_node,
@@ -24,9 +25,12 @@ from app.services.node import (
     register_node,
     update_node,
 )
+from app.services.ratelimit import LoginRateLimiter
 from app.utils import device_limit_exceeded, page_count, parse_json_array, parse_ts
 
 router = APIRouter(prefix="/nodes", tags=["nodes"])
+
+_register_node_limiter = LoginRateLimiter(max_failures=30, window_seconds=15 * 60)
 
 
 def _node_to_response(node: dict) -> NodeResponse:
@@ -117,9 +121,15 @@ async def create_new_node(
 @router.post("", response_model=NamedResp("NodeRegister", RegisterNodePayload), operation_id="register_node")
 async def register_smart_node(
     body: RegisterNodeRequest,
+    request: Request,
     db=Depends(get_db),
 ):
+    ip_key = _client_ip(request)
+    if _register_node_limiter.retry_after(ip_key) > 0:
+        return APIResponse.fail("Too many failed registration attempts, try again later", status=1)
+
     if not body.push_key:
+        _register_node_limiter.record_failure(ip_key)
         return APIResponse.fail("push_key required", status=1)
 
     node = await register_node(
@@ -129,6 +139,7 @@ async def register_smart_node(
         body.host_os,
     )
     if node is None:
+        _register_node_limiter.record_failure(ip_key)
         return APIResponse.fail("Invalid push key", status=101)
 
     return APIResponse.ok(RegisterNodePayload(node_id=node["id"]))

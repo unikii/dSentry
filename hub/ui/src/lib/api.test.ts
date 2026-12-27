@@ -56,4 +56,23 @@ describe("unwrap", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("does not dispatch UNAUTHORIZED_EVENT on DELETE /sessions 401", async () => {
+    const dispatch = vi.fn();
+    vi.stubGlobal("dispatchEvent", dispatch);
+    try {
+      await expect(
+        unwrap(
+          Promise.resolve({
+            error: { status: 1, message: "Expired" },
+            request: new Request("https://hub.example.com/api/sessions", { method: "DELETE" }),
+            response: new Response(null, { status: 401 }),
+          }),
+        ),
+      ).rejects.toBeInstanceOf(ApiError);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

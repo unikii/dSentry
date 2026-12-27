@@ -39,6 +39,7 @@ usage() {
 # Extract our own -f/--compose-file flag while preserving exact argument
 # boundaries (passwords or usernames may contain spaces or glob characters).
 SHOW_HELP=0
+EXPLICIT_COMPOSE=0
 ARGC=$#
 i=0
 while [ "$i" -lt "$ARGC" ]; do
@@ -52,11 +53,13 @@ while [ "$i" -lt "$ARGC" ]; do
                 exit 1
             fi
             COMPOSE_FILE="$1"
+            EXPLICIT_COMPOSE=1
             shift
             i=$((i + 1))
             ;;
         --compose-file=*)
             COMPOSE_FILE="${arg#--compose-file=}"
+            EXPLICIT_COMPOSE=1
             ;;
         -h|--help)
             SHOW_HELP=1
@@ -81,7 +84,8 @@ fi
 
 stack_up() {
     # True when the API container of the selected Compose file is running.
-    docker compose -f "$COMPOSE_PATH" ps api 2>/dev/null | grep -q -E "Up|running"
+    [ -f "$COMPOSE_PATH" ] && command -v docker >/dev/null 2>&1 && \
+        docker compose -f "$COMPOSE_PATH" ps --status running --services 2>/dev/null | grep -qx "api"
 }
 
 if [ "$SHOW_HELP" -eq 1 ]; then
@@ -135,7 +139,7 @@ case "$CMD" in
         ;;
 esac
 
-if [ ! -f "$COMPOSE_PATH" ]; then
+if [ "$EXPLICIT_COMPOSE" -eq 1 ] && [ ! -f "$COMPOSE_PATH" ]; then
     echo "Compose file not found: $COMPOSE_PATH" >&2
     exit 1
 fi

@@ -40,7 +40,7 @@ export function isChartable(name: string): boolean {
 }
 
 export function formatMetricValue(name: string, value: number | null | undefined): string {
-  if (value === null || value === undefined) return "—";
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   const unit = metricUnit(name);
   switch (unit) {
     case "bytes":
@@ -62,13 +62,14 @@ export function formatMetricValue(name: string, value: number | null | undefined
 
 /** SI (1000‑based) bytes display — used as secondary value for bytes metrics. */
 export function formatSiMetricValue(name: string, value: number | null | undefined): string {
-  if (value === null || value === undefined) return "—";
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   if (metricUnit(name) !== "bytes") return formatMetricValue(name, value);
   return formatSiBytes(value);
 }
 
 /** Compact value used in chart Y axes. */
 export function formatAxisValue(name: string, value: number): string {
+  if (!Number.isFinite(value)) return "—";
   const unit = metricUnit(name);
   if (unit === "bytes") return formatBytes(value, 0);
   if (unit === "hours") return `${Math.round(value)}h`;

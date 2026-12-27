@@ -8,6 +8,7 @@ from typing import Any
 import brotli
 from aiosqlite import Connection
 
+from app.config import settings
 from app.constants import (
     MAX_DEVICE_EVENTS_LIMIT,
     MAX_KEYWORD_TOKENS,
@@ -96,10 +97,11 @@ def _coerce_str(val: Any, max_len: int = 100) -> str | None:
     return None
 
 
-def _coerce_int(val: Any) -> int | None:
+def _coerce_int(val: Any, *, allow_bool: bool = False) -> int | None:
     result: int | None = None
     if isinstance(val, bool):
-        result = int(val)
+        if allow_bool:
+            result = int(val)
     elif isinstance(val, int):
         result = val
     elif isinstance(val, float) and math.isfinite(val) and val.is_integer():
@@ -132,8 +134,8 @@ def meta_to_common(meta: dict[str, Any] | None) -> dict[str, Any]:
         "total_capacity_bytes": _coerce_int(meta.get("total_capacity_bytes")) or 0,
         "firmware_version": _coerce_str(meta.get("firmware_version")),
         "smart_status": _coerce_int(meta.get("smart_status")),
-        "smart_enabled": _coerce_int(meta.get("smart_enabled")),
-        "smart_available": _coerce_int(meta.get("smart_available")),
+        "smart_enabled": _coerce_int(meta.get("smart_enabled"), allow_bool=True),
+        "smart_available": _coerce_int(meta.get("smart_available"), allow_bool=True),
         "device_name": _coerce_str(meta.get("device_name")),
     }
     result["device_type"] = _map_device_type(
@@ -321,7 +323,7 @@ _HEALTH = """CASE
 
 async def device_summary(db: Connection, user_id: int) -> dict[str, int]:
     cursor = await db.execute(
-        f"""SELECT {_HEALTH} AS health, COUNT(*) AS n, TOTAL(d.total_capacity_bytes) AS capacity
+        f"""SELECT {_HEALTH} AS health, COUNT(*) AS n, COALESCE(SUM(d.total_capacity_bytes), 0) AS capacity
             FROM device d WHERE d.user_id = ? AND d.archived = 0 GROUP BY health""",
         (user_id,),
     )
@@ -550,7 +552,7 @@ async def push_metas(
             results.append({"device_hash": device_hash, "updated": False})
             continue
 
-        if meta is not None:
+        if meta:
             await _update_device_meta(db, dev["id"], meta, meta_hash)
         else:
             await db.execute(
@@ -595,6 +597,15 @@ async def insert_device_raw(
         await db.execute(
             "INSERT INTO device_raw (device_id, raw_output) VALUES (?, ?)",
             (device_id, raw_data),
+        )
+
+    cap = settings.max_raw_per_device
+    if cap > 0:
+        await db.execute(
+            "DELETE FROM device_raw WHERE device_id = ? AND id NOT IN ("
+            "SELECT id FROM device_raw WHERE device_id = ? "
+            "ORDER BY datetime(add_at) DESC, id DESC LIMIT ?)",
+            (device_id, device_id, cap),
         )
 
 

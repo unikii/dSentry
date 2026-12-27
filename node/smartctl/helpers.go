@@ -50,6 +50,76 @@ func ParseOutput(rawJSON []byte) (*ParsedOutput, error) {
 	}, nil
 }
 
+// IsStandbyOutput reports whether smartctl exited early because the drive is
+// spun down in standby/sleep mode (e.g. when -n standby is configured).
+func IsStandbyOutput(rawJSON []byte) bool {
+	if len(rawJSON) == 0 {
+		return false
+	}
+	var probe struct {
+		PowerMode *struct {
+			Name string `json:"name"`
+		} `json:"power_mode"`
+		Smartctl *struct {
+			ExitStatus int `json:"exit_status"`
+			Messages   []struct {
+				String string `json:"string"`
+			} `json:"messages"`
+		} `json:"smartctl"`
+	}
+	if err := json.Unmarshal(rawJSON, &probe); err != nil {
+		return false
+	}
+	if probe.PowerMode != nil {
+		switch probe.PowerMode.Name {
+		case "STANDBY", "SLEEP", "IDLE_B", "IDLE_C":
+			return true
+		}
+	}
+	if probe.Smartctl != nil && (probe.Smartctl.ExitStatus&2) != 0 {
+		for _, m := range probe.Smartctl.Messages {
+			if containsStandbyPhrase(m.String) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsStandbyPhrase(msg string) bool {
+	// Match smartctl's standard -n standby/sleep messages case-insensitively.
+	for i := 0; i+7 <= len(msg); i++ {
+		if eqFoldASCII(msg[i:i+7], "standby") {
+			return true
+		}
+	}
+	for i := 0; i+5 <= len(msg); i++ {
+		if eqFoldASCII(msg[i:i+5], "sleep") {
+			return true
+		}
+	}
+	return false
+}
+
+func eqFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
 func ComputeSmartStatus(output *SmartctlOutput) int {
 	if output.SMARTStatus == nil {
 		return 2

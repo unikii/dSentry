@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { getUser, logout, type UserResponse } from "@/client";
 import { AuthContext } from "@/context/auth-context";
 import { TOKEN_KEY, UNAUTHORIZED_EVENT, USER_KEY, unwrap } from "@/lib/api";
+import { storageGet, storageRemove, storageSet } from "@/lib/storage";
 
 function loadStoredUser(): UserResponse | null {
   try {
-    const raw = localStorage.getItem(USER_KEY);
+    const raw = storageGet(USER_KEY);
     return raw ? (JSON.parse(raw) as UserResponse) : null;
   } catch {
     return null;
@@ -28,21 +29,21 @@ function parseTokenUserId(token: string | null): number | null {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+  const [token, setToken] = useState<string | null>(() => storageGet(TOKEN_KEY));
   const [user, setUserState] = useState<UserResponse | null>(loadStoredUser);
   const [ready, setReady] = useState(false);
   const sessionGenRef = useRef(0);
 
   const setUser = useCallback((u: UserResponse) => {
-    localStorage.setItem(USER_KEY, JSON.stringify(u));
+    storageSet(USER_KEY, JSON.stringify(u));
     setUserState(u);
   }, []);
 
   const signOut = useCallback((opts?: { revokeServer?: boolean }) => {
     sessionGenRef.current += 1;
-    const currentToken = localStorage.getItem(TOKEN_KEY);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    const currentToken = storageGet(TOKEN_KEY);
+    storageRemove(TOKEN_KEY);
+    storageRemove(USER_KEY);
     setToken(null);
     setUserState(null);
     if (opts?.revokeServer !== false && currentToken) {
@@ -56,15 +57,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback((t: string, u: UserResponse) => {
     sessionGenRef.current += 1;
-    localStorage.setItem(TOKEN_KEY, t);
-    localStorage.setItem(USER_KEY, JSON.stringify(u));
+    storageSet(TOKEN_KEY, t);
+    storageSet(USER_KEY, JSON.stringify(u));
     setToken(t);
     setUserState(u);
   }, []);
 
   const refreshUser = useCallback(async () => {
     const gen = sessionGenRef.current;
-    const storedToken = localStorage.getItem(TOKEN_KEY);
+    const storedToken = storageGet(TOKEN_KEY);
     const uid = loadStoredUser()?.id ?? parseTokenUserId(storedToken);
     if (!uid) {
       if (storedToken) signOut({ revokeServer: false });
@@ -73,7 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const u = await unwrap(getUser({ path: { user_id: uid } }));
       if (gen !== sessionGenRef.current) return;
-      localStorage.setItem(USER_KEY, JSON.stringify(u));
+      storageSet(USER_KEY, JSON.stringify(u));
       setUserState(u);
     } catch {
       /* keep stale user (401 already dispatches UNAUTHORIZED_EVENT) */
@@ -81,11 +82,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [signOut]);
 
   useEffect(() => {
-    const onUnauthorized = () => signOut({ revokeServer: false });
+    const onUnauthorized = (ev: Event) => {
+      const failedToken = (ev as CustomEvent<{ token?: string | null }>).detail?.token;
+      const activeToken = storageGet(TOKEN_KEY);
+      // Ignore stale 401s from a previous session after the user has signed back in.
+      if (failedToken && activeToken && failedToken !== activeToken) return;
+      if (!activeToken) return;
+      signOut({ revokeServer: false });
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === TOKEN_KEY || e.key === USER_KEY || e.key === null) {
         sessionGenRef.current += 1;
-        const nextToken = localStorage.getItem(TOKEN_KEY);
+        const nextToken = storageGet(TOKEN_KEY);
         setToken(nextToken);
         setUserState(nextToken ? loadStoredUser() : null);
       }

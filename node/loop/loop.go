@@ -84,6 +84,7 @@ const maxRawCompressedSize = 15 * 1024
 type collectOptions struct {
 	pushRaw      bool
 	pushRawPlain bool
+	online       bool
 }
 
 type cycleData struct {
@@ -121,7 +122,9 @@ func (l *PushLoop) RunWithContext(ctx context.Context) error {
 			// schedule so history survives the outage via the outbox.
 			if time.Since(lastOfflineCollect) >= l.offlineCadence(pushInterval) {
 				lastOfflineCollect = time.Now()
-				if data, collectErr := l.collect(ctx, lastOpts); collectErr != nil {
+				offlineOpts := lastOpts
+				offlineOpts.online = false
+				if data, collectErr := l.collect(ctx, offlineOpts); collectErr != nil {
 					if isFatalLoopError(collectErr) {
 						return fmt.Errorf("%w: %v", ErrFatal, collectErr)
 					}
@@ -181,7 +184,9 @@ func (l *PushLoop) RunWithContext(ctx context.Context) error {
 			logNextPush(nextPushTime)
 			// The metrics interval has not elapsed, so only flush
 			// non-metrics entries; replaying metrics now would be rejected.
-			l.flushOutbox(ctx, false, true)
+			if _, flushErr := l.flushOutbox(ctx, false, true); flushErr != nil && isFatalLoopError(flushErr) {
+				return fmt.Errorf("%w: %v", ErrFatal, flushErr)
+			}
 			if err := waitUntil(ctx, nextPushTime); err != nil {
 				return ctx.Err()
 			}
@@ -193,7 +198,9 @@ func (l *PushLoop) RunWithContext(ctx context.Context) error {
 		// here would consume the slot and make the fresh snapshot collected
 		// below be rejected (leaving raw data permanently one cycle behind).
 		// Raws are superseded by the live push in deliver().
-		l.flushOutbox(ctx, false, false)
+		if _, flushErr := l.flushOutbox(ctx, false, false); flushErr != nil && isFatalLoopError(flushErr) {
+			return fmt.Errorf("%w: %v", ErrFatal, flushErr)
+		}
 
 		if err := l.runCycle(ctx, serverConfig); err != nil {
 			if isFatalLoopError(err) {
@@ -202,7 +209,13 @@ func (l *PushLoop) RunWithContext(ctx context.Context) error {
 			log.Printf("Push cycle failed: %v", err)
 			// No live payload was produced, so the interval's metrics slot is
 			// free; use it to keep a backlog draining through collection errors.
-			l.flushOutbox(ctx, true, true)
+			if _, flushErr := l.flushOutbox(ctx, true, true); flushErr != nil && isFatalLoopError(flushErr) {
+				return fmt.Errorf("%w: %v", ErrFatal, flushErr)
+			}
+		} else {
+			// Avoid an immediate redundant offline collection if the hub
+			// drops right after a successful online push.
+			lastOfflineCollect = time.Now()
 		}
 
 		// Recompute nextPushTime after runCycle completes so slow disk scans
@@ -386,7 +399,12 @@ func (l *PushLoop) scanAndPopulate(ctx context.Context) ([]scanner.ScannedDevice
 // registerNewDevices registers scanned devices that are missing from the
 // node state — this is what makes disks plugged in after startup visible
 // to the hub. Returns true when at least one device was registered.
-func (l *PushLoop) registerNewDevices(ctx context.Context, scannedDevices []scanner.ScannedDevice, state *types.NodeState) (bool, error) {
+func (l *PushLoop) registerNewDevices(
+	ctx context.Context,
+	scannedDevices []scanner.ScannedDevice,
+	state *types.NodeState,
+	includeInitialMetrics bool,
+) (bool, error) {
 	var newDevices []scanner.ScannedDevice
 	for _, d := range scannedDevices {
 		if d.DeviceHash == "" {
@@ -401,7 +419,7 @@ func (l *PushLoop) registerNewDevices(ctx context.Context, scannedDevices []scan
 	}
 
 	log.Printf("Discovered %d new device(s), registering", len(newDevices))
-	if err := register.RegisterDevicesContext(ctx, l.APIClient, l.StateManager, l.NodeID, newDevices); err != nil {
+	if err := register.RegisterDevicesWithOptions(ctx, l.APIClient, l.StateManager, l.NodeID, newDevices, includeInitialMetrics); err != nil {
 		return false, fmt.Errorf("register: %w", err)
 	}
 	return true, nil
@@ -420,7 +438,7 @@ func (l *PushLoop) initialRegister(ctx context.Context) error {
 		return fmt.Errorf("load state: %w", err)
 	}
 
-	_, err = l.registerNewDevices(ctx, scannedDevices, state)
+	_, err = l.registerNewDevices(ctx, scannedDevices, state, true)
 	return err
 }
 
@@ -455,17 +473,18 @@ func (l *PushLoop) runCycle(ctx context.Context, serverConfig *types.ConfigRespo
 	data, err := l.collect(ctx, collectOptions{
 		pushRaw:      serverConfig.Payload.PushRaw,
 		pushRawPlain: serverConfig.Payload.PushRawPlain,
+		online:       true,
 	})
 	if err != nil {
 		return err
 	}
-	l.deliver(ctx, data)
-	return nil
+	return l.deliver(ctx, data)
 }
 
 // collect scans the drives and builds everything the cycle wants to send:
-// metrics, raw outputs, changed metadata, and status-change events. It
-// touches no network, so it runs unchanged while the hub is unreachable.
+// metrics, raw outputs, changed metadata, and status-change events. When
+// opts.online is false, it touches no network so offline cycles never stall
+// trying to register new devices against an unreachable hub.
 func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData, error) {
 	scannedDevices, err := l.scanAndPopulate(ctx)
 	if err != nil {
@@ -479,21 +498,25 @@ func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData
 
 	data := &cycleData{state: state}
 
-	// Register disks that appeared since startup (hot-plug), then pick up
-	// their device IDs before building this cycle's payloads.
-	registered, regErr := l.registerNewDevices(ctx, scannedDevices, state)
-	if regErr != nil {
-		if isFatalLoopError(regErr) {
-			return nil, regErr
+	// Register disks that appeared since startup (hot-plug) when online (or
+	// when no devices are registered yet so first-boot collection can establish
+	// device IDs). Skip registration when offline with already-known disks so
+	// offline collection never stalls against an unreachable hub.
+	if opts.online || len(state.Devices) == 0 {
+		registered, regErr := l.registerNewDevices(ctx, scannedDevices, state, !opts.online)
+		if regErr != nil {
+			if isFatalLoopError(regErr) {
+				return nil, regErr
+			}
+			// Transient failures must not stop us from collecting the disks
+			// that already have device IDs. The new disk is retried next cycle.
+			log.Printf("Warning: registering new devices failed, continuing with known devices: %v", regErr)
+		} else if registered {
+			if state, err = l.StateManager.Load(); err != nil {
+				return nil, fmt.Errorf("reload state: %w", err)
+			}
+			data.state = state
 		}
-		// Transient failures must not stop us from collecting the disks
-		// that already have device IDs. The new disk is retried next cycle.
-		log.Printf("Warning: registering new devices failed, continuing with known devices: %v", regErr)
-	} else if registered {
-		if state, err = l.StateManager.Load(); err != nil {
-			return nil, fmt.Errorf("reload state: %w", err)
-		}
-		data.state = state
 	}
 
 	if len(state.Devices) == 0 {
@@ -503,8 +526,13 @@ func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData
 
 	raws := make(map[int]types.RawEntry)
 	devicesByHash := make(map[string]*scanner.ScannedDevice)
+	skippedNames := make(map[string]bool)
 	for i := range scannedDevices {
-		devicesByHash[scannedDevices[i].DeviceHash] = &scannedDevices[i]
+		if scannedDevices[i].DeviceHash != "" {
+			devicesByHash[scannedDevices[i].DeviceHash] = &scannedDevices[i]
+		} else if scannedDevices[i].Skipped && scannedDevices[i].DeviceName != "" {
+			skippedNames[strings.ToLower(scannedDevices[i].DeviceName)] = true
+		}
 	}
 
 	collectedAtNow := func() string { return time.Now().UTC().Format(time.RFC3339) }
@@ -512,6 +540,13 @@ func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData
 	for deviceHash, devState := range state.Devices {
 		device := devicesByHash[deviceHash]
 		if device == nil {
+			// A disk present in --scan whose SMART read was skipped due to
+			// standby/sleep (-n standby) or a transient read error is still
+			// attached; do not emit a false device_missing alert.
+			if devState.DeviceName != "" && skippedNames[strings.ToLower(devState.DeviceName)] {
+				logutil.Debugf("Device %s (%s) skipped during SMART read (standby or transient error) — preserving online state", devState.DeviceName, deviceHash)
+				continue
+			}
 			// The disk disappeared from the scan. Emit one event per
 			// transition so SMART health no longer fails silently, and do
 			// not keep inventing events every cycle while it stays missing.
@@ -594,18 +629,20 @@ func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData
 
 		currentSmartStatus := smartctl.ComputeSmartStatus(parsed.Output)
 		attrStatuses, overallThresholdStatus := smartctl.ComputeThresholdStatuses(parsed.Output, parsed.Protocol)
+		var statusRawData []byte
 
 		if currentSmartStatus != devState.SmartStatus || overallThresholdStatus != devState.ThresholdStatus {
 			data.statusChanged = true
 
-			rawData, compressErr := l.compressRawOutput(ctx, device, true)
+			rawData, compressErr := l.compressRawOutput(ctx, device, opts.pushRawPlain)
 			if compressErr != nil {
-				logutil.Debugf("Failed to compress raw output for %s event, falling back to uncompressed JSON: %v", device.DeviceName, compressErr)
+				logutil.Debugf("Failed to compress raw output for %s event, retrying JSON-only: %v", device.DeviceName, compressErr)
 				rawData, _ = smartctl.CompressRawOutput(device.RawOutput, nil)
 			}
 			if rawData == nil {
 				logutil.Debugf("Warning: no raw data for %s event", device.DeviceName)
 			}
+			statusRawData = rawData
 
 			if currentSmartStatus == 1 && devState.SmartStatus != 1 {
 				data.events = append(data.events, types.DeviceEvent{
@@ -668,12 +705,16 @@ func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData
 		}
 
 		if opts.pushRaw {
-			rawData, compressErr := l.compressRawOutput(ctx, device, opts.pushRawPlain)
-			if compressErr != nil {
-				logutil.Debugf("Failed to compress raw output for %s: %v", device.DeviceName, compressErr)
-				continue
+			if len(statusRawData) > 0 {
+				raws[devState.DeviceID] = types.RawEntry{Data: statusRawData, CollectedAt: collectedAt}
+			} else {
+				rawData, compressErr := l.compressRawOutput(ctx, device, opts.pushRawPlain)
+				if compressErr != nil {
+					logutil.Debugf("Failed to compress raw output for %s: %v", device.DeviceName, compressErr)
+					continue
+				}
+				raws[devState.DeviceID] = types.RawEntry{Data: rawData, CollectedAt: collectedAt}
 			}
-			raws[devState.DeviceID] = types.RawEntry{Data: rawData, CollectedAt: collectedAt}
 		}
 	}
 
@@ -686,17 +727,23 @@ func (l *PushLoop) collect(ctx context.Context, opts collectOptions) (*cycleData
 }
 
 // deliver pushes a collected cycle to the hub; anything that fails to send
-// is persisted in the state outbox instead of being dropped.
-func (l *PushLoop) deliver(ctx context.Context, data *cycleData) {
+// is persisted in the state outbox instead of being dropped. Returns a fatal
+// error immediately if the hub rejects the node's identity/credentials.
+func (l *PushLoop) deliver(ctx context.Context, data *cycleData) error {
 	outboxChanged := data.stateChanged
 	noKnownDevices := false
+	var fatalErr error
 
 	if data.statusChanged {
 		if len(data.events) > 0 {
 			if err := l.APIClient.PushEventsContext(ctx, l.NodeID, data.events); err != nil {
-				log.Printf("Warning: push events failed, queueing %d event(s): %v", len(data.events), err)
-				l.enqueueOutbox(data.state, types.OutboxKindEvents, data.events)
-				outboxChanged = true
+				if isFatalLoopError(err) {
+					fatalErr = err
+				} else {
+					log.Printf("Warning: push events failed, queueing %d event(s): %v", len(data.events), err)
+					l.enqueueOutbox(data.state, types.OutboxKindEvents, data.events)
+					outboxChanged = true
+				}
 			} else {
 				logutil.Debugln("Events pushed successfully")
 			}
@@ -706,10 +753,14 @@ func (l *PushLoop) deliver(ctx context.Context, data *cycleData) {
 		if err := l.StateManager.Save(data.state); err != nil {
 			log.Printf("Warning: failed to save state after status change: %v", err)
 		}
+		if fatalErr != nil {
+			return fatalErr
+		}
 	}
 
 	if len(data.metrics) > 0 || hasQueuedMetrics(data.state) {
-		batch, remaining, liveIncluded, dropped := buildMetricsBatch(
+		hadOutbox := len(data.state.Outbox)
+		batch, consumedEntries, remaining, liveIncluded, dropped := buildMetricsBatch(
 			data.state, data.metrics,
 		)
 		if dropped > 0 {
@@ -729,30 +780,82 @@ func (l *PushLoop) deliver(ctx context.Context, data *cycleData) {
 				len(batch), len(data.metrics), liveIncluded,
 			)
 			if err := l.APIClient.PushMetricsContext(ctx, l.NodeID, batch); err != nil {
-				log.Printf("Warning: push metrics failed, queueing: %v", err)
-				if api.APIStatus(err) == types.StatusNoKnownDevices {
+				if isFatalLoopError(err) {
+					fatalErr = err
+				} else if api.APIStatus(err) == types.StatusNoKnownDevices {
 					// The hub has none of our device hashes (e.g. its device
-					// table was restored without them). Clear the local IDs so
-					// the next collection re-registers every scanned disk;
-					// queued points carry hashes and resolve after that.
+					// table was restored without them). Clear local IDs and
+					// stale ID-keyed raws so the next collection re-registers
+					// every scanned disk; queued points carry hashes.
 					log.Printf("Hub reports no known devices — clearing local device IDs and re-registering next cycle")
 					data.state.Devices = make(map[string]types.DeviceState)
 					clearQueuedEventDeviceIDs(data.state)
+					dropQueuedRaws(data.state)
 					noKnownDevices = true
+					if len(data.metrics) > 0 {
+						l.enqueueOutbox(data.state, types.OutboxKindMetrics, data.metrics)
+					}
+					outboxChanged = true
+				} else if classifyOutboxFailure(err) == outboxPoison {
+					// Hard rejection (4xx / schema mismatch): track attempts on
+					// queued entries so a poison entry gets quarantined instead
+					// of permanently wedging all future live metrics.
+					quarantined, poisonHits := 0, 0
+					if len(consumedEntries) > 0 {
+						survivors := l.notePoisonEntries(consumedEntries, err, &quarantined, &poisonHits)
+						data.state.Outbox = append(survivors, remaining...)
+						if quarantined > 0 {
+							log.Printf("Quarantined %d undeliverable metrics outbox item(s)", quarantined)
+						}
+						// Retry live points on their own so a poisoned backlog
+						// entry does not block fresh telemetry.
+						if len(data.metrics) > 0 {
+							if liveErr := l.APIClient.PushMetricsContext(ctx, l.NodeID, data.metrics); liveErr != nil {
+								if isFatalLoopError(liveErr) {
+									fatalErr = liveErr
+								} else if classifyOutboxFailure(liveErr) != outboxPoison {
+									l.enqueueOutbox(data.state, types.OutboxKindMetrics, data.metrics)
+								} else {
+									log.Printf("Warning: live metrics rejected as invalid by hub, dropping: %v", liveErr)
+								}
+							} else {
+								logutil.Debugln("Live metrics pushed independently after poisoned backlog rejection")
+							}
+						}
+						outboxChanged = true
+					} else {
+						// No queued entries were included; the live payload
+						// itself is permanently invalid, so do not wedge the outbox.
+						log.Printf("Warning: live metrics rejected by hub (%v) — not queueing poison payload", err)
+						if dropped > 0 {
+							data.state.Outbox = remaining
+							outboxChanged = true
+						}
+					}
+				} else {
+					log.Printf("Warning: push metrics failed, queueing: %v", err)
+					// Keep the queued entries intact and append the live points.
+					if len(data.metrics) > 0 {
+						l.enqueueOutbox(data.state, types.OutboxKindMetrics, data.metrics)
+					}
+					outboxChanged = true
 				}
-				// Keep the queued entries intact and append the live points.
-				if len(data.metrics) > 0 {
-					l.enqueueOutbox(data.state, types.OutboxKindMetrics, data.metrics)
-				}
-				outboxChanged = true
 			} else {
 				data.state.Outbox = remaining
 				if !liveIncluded && len(data.metrics) > 0 {
 					l.enqueueOutbox(data.state, types.OutboxKindMetrics, data.metrics)
+					outboxChanged = true
+				} else if dropped > 0 || len(remaining) != hadOutbox {
+					outboxChanged = true
 				}
-				outboxChanged = true
 				logutil.Debugln("Metrics pushed successfully")
 			}
+		}
+		if fatalErr != nil {
+			if outboxChanged {
+				_ = l.StateManager.Save(data.state)
+			}
+			return fatalErr
 		}
 	}
 
@@ -760,9 +863,13 @@ func (l *PushLoop) deliver(ctx context.Context, data *cycleData) {
 		logutil.Debugf("Pushing %d meta updates", len(data.metas))
 		results, err := l.APIClient.PushMetasContext(ctx, l.NodeID, data.metas)
 		if err != nil {
-			log.Printf("Warning: push metas failed, queueing: %v", err)
-			l.enqueueOutbox(data.state, types.OutboxKindMetas, data.metas)
-			outboxChanged = true
+			if isFatalLoopError(err) {
+				fatalErr = err
+			} else {
+				log.Printf("Warning: push metas failed, queueing: %v", err)
+				l.enqueueOutbox(data.state, types.OutboxKindMetas, data.metas)
+				outboxChanged = true
+			}
 		} else {
 			applied := filterUpdatedMetas(data.metas, results)
 			applyMetaHashes(data.state, applied)
@@ -776,14 +883,24 @@ func (l *PushLoop) deliver(ctx context.Context, data *cycleData) {
 			}
 			logutil.Debugln("Meta updates pushed successfully")
 		}
+		if fatalErr != nil {
+			if outboxChanged {
+				_ = l.StateManager.Save(data.state)
+			}
+			return fatalErr
+		}
 	}
 
 	if len(data.raws) > 0 && !noKnownDevices {
 		logutil.Debugf("Pushing %d raw outputs", len(data.raws))
 		if err := l.APIClient.PushRawsContext(ctx, l.NodeID, data.raws); err != nil {
-			log.Printf("Warning: push raws failed, queueing: %v", err)
-			l.enqueueOutbox(data.state, types.OutboxKindRaws, data.raws)
-			outboxChanged = true
+			if isFatalLoopError(err) {
+				fatalErr = err
+			} else {
+				log.Printf("Warning: push raws failed, queueing: %v", err)
+				l.enqueueOutbox(data.state, types.OutboxKindRaws, data.raws)
+				outboxChanged = true
+			}
 		} else {
 			// The live snapshots are newer than anything still queued for the
 			// same devices, and the hub accepted them just now. Drop only the
@@ -802,6 +919,7 @@ func (l *PushLoop) deliver(ctx context.Context, data *cycleData) {
 			log.Printf("Warning: failed to save state with queued pushes: %v", err)
 		}
 	}
+	return fatalErr
 }
 
 // deliverOffline is deliver's counterpart for cycles that ran while the hub
@@ -859,6 +977,19 @@ func clearQueuedEventDeviceIDs(state *types.NodeState) {
 	}
 }
 
+// dropQueuedRaws removes stale DeviceID-keyed raw entries after
+// StatusNoKnownDevices so old snapshots cannot be pushed against shifted IDs.
+func dropQueuedRaws(state *types.NodeState) {
+	kept := make([]types.OutboxEntry, 0, len(state.Outbox))
+	for _, entry := range state.Outbox {
+		if entry.Kind == types.OutboxKindRaws {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	state.Outbox = kept
+}
+
 func hasQueuedMetrics(state *types.NodeState) bool {
 	for _, entry := range state.Outbox {
 		if entry.Kind == types.OutboxKindMetrics {
@@ -874,7 +1005,7 @@ func hasQueuedMetrics(state *types.NodeState) bool {
 // room left. The returned outbox excludes fully consumed entries.
 func buildMetricsBatch(
 	state *types.NodeState, live []any,
-) (batch []any, remaining []types.OutboxEntry, liveIncluded bool, dropped int) {
+) (batch []any, consumedEntries []types.OutboxEntry, remaining []types.OutboxEntry, liveIncluded bool, dropped int) {
 	type queuedMetric struct {
 		entry  types.OutboxEntry
 		points []any
@@ -905,6 +1036,7 @@ func buildMetricsBatch(
 			break
 		}
 		batch = append(batch, item.points...)
+		consumedEntries = append(consumedEntries, item.entry)
 		consumed++
 	}
 	for _, item := range queued[consumed:] {
@@ -920,7 +1052,7 @@ func buildMetricsBatch(
 			liveIncluded = true
 		}
 	}
-	return batch, remaining, liveIncluded, dropped
+	return batch, consumedEntries, remaining, liveIncluded, dropped
 }
 
 func (l *PushLoop) enqueueOutbox(state *types.NodeState, kind string, payload any) {
@@ -1054,14 +1186,14 @@ func evictOutbox(state *types.NodeState) int {
 	return len(dropIdx)
 }
 
-func (l *PushLoop) flushOutbox(ctx context.Context, includeMetrics bool, includeRaws bool) bool {
+func (l *PushLoop) flushOutbox(ctx context.Context, includeMetrics bool, includeRaws bool) (bool, error) {
 	state, err := l.StateManager.Load()
 	if err != nil {
 		log.Printf("Warning: outbox flush skipped (load state): %v", err)
-		return false
+		return false, nil
 	}
 	if len(state.Outbox) == 0 {
-		return false
+		return false, nil
 	}
 
 	outbox := state.Outbox
@@ -1077,6 +1209,7 @@ func (l *PushLoop) flushOutbox(ctx context.Context, includeMetrics bool, include
 	metricsFlushed := false
 	rawsRejectedBySchedule := false
 	reregister := false
+	var fatalErr error
 	var flushedMetas []types.DeviceMetaEntry
 
 flushLoop:
@@ -1114,6 +1247,12 @@ flushLoop:
 			if len(group) > 0 {
 				if err := l.APIClient.PushMetricsContext(ctx, l.NodeID, batch); err != nil {
 					metricsSent = true
+					if isFatalLoopError(err) {
+						fatalErr = err
+						kept = append(kept, group...)
+						kept = append(kept, outbox[j:]...)
+						break flushLoop
+					}
 					if api.APIStatus(err) == types.StatusNoKnownDevices {
 						log.Printf("Hub reports no known devices during outbox flush — re-registering next cycle")
 						reregister = true
@@ -1177,6 +1316,12 @@ flushLoop:
 			}
 
 			if pushErr != nil {
+				if isFatalLoopError(pushErr) {
+					fatalErr = pushErr
+					kept = append(kept, entry)
+					kept = append(kept, outbox[i+1:]...)
+					break flushLoop
+				}
 				if classifyOutboxFailure(pushErr) == outboxPoison {
 					entry.Attempts++
 					poisonHits++
@@ -1220,7 +1365,7 @@ flushLoop:
 	}
 
 	if flushed == 0 && quarantined == 0 && dropped == 0 && poisonHits == 0 && !reregister {
-		return false
+		return false, fatalErr
 	}
 
 	if reregister {
@@ -1230,9 +1375,13 @@ flushLoop:
 		applyMetaHashes(state, flushedMetas)
 	}
 	state.Outbox = kept
+	if reregister {
+		clearQueuedEventDeviceIDs(state)
+		dropQueuedRaws(state)
+	}
 	if err := l.StateManager.Save(state); err != nil {
 		log.Printf("Warning: failed to save state after outbox flush: %v", err)
-		return false
+		return false, fatalErr
 	}
 	if flushed > 0 {
 		log.Printf("Flushed %d queued item(s) to the hub", flushed)
@@ -1240,7 +1389,7 @@ flushLoop:
 	if quarantined > 0 {
 		log.Printf("Quarantined %d undeliverable outbox item(s)", quarantined)
 	}
-	return metricsFlushed
+	return metricsFlushed, fatalErr
 }
 
 // outboxMaxAttempts is how many consecutive hard (HTTP 4xx) rejections an

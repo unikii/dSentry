@@ -1,22 +1,23 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { PrefsContext, type NavSide } from "@/context/prefs-context";
+import { storageGet, storageSet } from "@/lib/storage";
 
 const SIDE_KEY = "dsentry.nav.side";
 const SLIM_KEY = "dsentry.nav.slim";
 
 export function PrefsProvider({ children }: { children: ReactNode }) {
   const [navSide, setNavSideState] = useState<NavSide>(() =>
-    localStorage.getItem(SIDE_KEY) === "right" ? "right" : "left",
+    storageGet(SIDE_KEY) === "right" ? "right" : "left",
   );
-  const [navSlim, setNavSlimState] = useState<boolean>(() => localStorage.getItem(SLIM_KEY) === "1");
+  const [navSlim, setNavSlimState] = useState<boolean>(() => storageGet(SLIM_KEY) === "1");
 
   const setNavSide = useCallback((s: NavSide) => {
-    localStorage.setItem(SIDE_KEY, s);
+    storageSet(SIDE_KEY, s);
     setNavSideState(s);
   }, []);
 
   const setNavSlim = useCallback((v: boolean) => {
-    localStorage.setItem(SLIM_KEY, v ? "1" : "0");
+    storageSet(SLIM_KEY, v ? "1" : "0");
     setNavSlimState(v);
   }, []);
 

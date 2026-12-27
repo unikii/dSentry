@@ -101,13 +101,19 @@ func (s *Scanner) enumerateDarwinDisks(parent context.Context) ([]ScannedDevice,
 				Available bool `json:"available"`
 			} `json:"smart_support"`
 			Device struct {
-				Type string `json:"type"`
+				Type     string `json:"type"`
+				Protocol string `json:"protocol"`
 			} `json:"device"`
+			ModelName    string `json:"model_name"`
+			SerialNumber string `json:"serial_number"`
 		}
 		if err := json.Unmarshal(output, &info); err != nil {
 			continue
 		}
-		if !info.SmartSupport.Available {
+		// Some NVMe controllers and older smartctl versions omit smart_support
+		// while still exposing full NVMe SMART health logs.
+		isNVMe := strings.EqualFold(info.Device.Protocol, "nvme") || strings.EqualFold(info.Device.Type, "nvme")
+		if !info.SmartSupport.Available && !(isNVMe && (info.ModelName != "" || info.SerialNumber != "")) {
 			continue
 		}
 

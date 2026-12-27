@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ThemeContext, type Theme } from "@/context/theme-context";
+import { storageGet, storageSet } from "@/lib/storage";
 
 const THEME_KEY = "dsentry.theme";
 const THEME_COLORS: Record<"light" | "dark", string> = {
@@ -21,7 +22,7 @@ function systemTheme(): "light" | "dark" {
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
-    const saved = localStorage.getItem(THEME_KEY);
+    const saved = storageGet(THEME_KEY);
     return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
   });
   const [resolved, setResolved] = useState<"light" | "dark">(() => (theme === "system" ? systemTheme() : theme));
@@ -47,7 +48,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   const setTheme = useCallback((t: Theme) => {
-    localStorage.setItem(THEME_KEY, t);
+    storageSet(THEME_KEY, t);
     setThemeState(t);
   }, []);
 

@@ -53,6 +53,8 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<RawDetail | null>(null);
+  const [detailFailed, setDetailFailed] = useState(false);
+  const [detailRetry, setDetailRetry] = useState(0);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
@@ -64,6 +66,7 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
     setFailed(false);
     setSelected(null);
     setDetail(null);
+    setDetailFailed(false);
     unwrap(
       getDeviceRaws({
         path: { device_id: deviceId },
@@ -101,13 +104,17 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
     // must show whichever the user selected last, not whichever responded last.
     let cancelled = false;
     setLoadingDetail(true);
+    setDetailFailed(false);
     setDetail(null);
     unwrap(getDeviceRaw({ path: { device_id: deviceId, raw_id: selected } }))
       .then((res) => {
         if (!cancelled) setDetail(res);
       })
       .catch((e) => {
-        if (!cancelled) toastError(e, tStatic("raws.failedDetail"));
+        if (!cancelled) {
+          setDetailFailed(true);
+          toastError(e, tStatic("raws.failedDetail"));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false);
@@ -115,7 +122,7 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
     return () => {
       cancelled = true;
     };
-  }, [deviceId, selected]);
+  }, [deviceId, selected, detailRetry]);
 
   const rawOutput = detail?.raw_output;
   const rawAsJson = useMemo(() => (rawOutput ? parseRawOutput(rawOutput) : null), [rawOutput]);
@@ -173,7 +180,14 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
               <button
                 key={r.id}
                 type="button"
-                onClick={() => setSelected(r.id)}
+                aria-pressed={selected === r.id}
+                onClick={() => {
+                  if (selected === r.id && detailFailed) {
+                    setDetailRetry((n) => n + 1);
+                  } else {
+                    setSelected(r.id);
+                  }
+                }}
                 className={cn(
                   "text-muted-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer rounded-lg px-3 py-2 text-left text-xs transition-colors",
                   selected === r.id && "bg-accent text-accent-foreground font-medium",
@@ -193,6 +207,13 @@ export function DeviceRawsPanel({ deviceId }: { deviceId: number }) {
             ) : loadingDetail ? (
               <div className="flex h-40 items-center justify-center">
                 <Loader2 className="text-muted-foreground size-6 animate-spin" />
+              </div>
+            ) : detailFailed ? (
+              <div className="border-border/55 bg-card/25 text-muted-foreground flex h-full min-h-40 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed p-6 text-center text-[13px]">
+                <p>{t("raws.failedDetail")}</p>
+                <Button variant="outline" size="sm" onClick={() => setDetailRetry((n) => n + 1)}>
+                  {t("common.retry")}
+                </Button>
               </div>
             ) : detail ? (
               rawAsJson ? (

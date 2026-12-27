@@ -90,7 +90,11 @@ func run() error {
 			configExplicit = true
 		}
 	})
-	if !configExplicit {
+	if configExplicit {
+		if _, err := os.Stat(*configPathFlag); err != nil {
+			return fmt.Errorf("config file %q: %w", *configPathFlag, err)
+		}
+	} else {
 		if err := config.GenerateDefault(*configPathFlag); err != nil {
 			log.Printf("Warning: could not generate default config: %v", err)
 		}
@@ -105,9 +109,11 @@ func run() error {
 	// it, so starting without it only produces a registered-but-silent
 	// node. Checking before registration keeps the installer output
 	// honest instead of reporting success and failing later.
-	if err := checkSmartctlAvailable(cfg.Commands.SmartctlBin); err != nil {
+	resolvedBin, err := resolveSmartctlBin(cfg.Commands.SmartctlBin)
+	if err != nil {
 		return err
 	}
+	cfg.Commands.SmartctlBin = resolvedBin
 
 	if *verbose || cfg.Verbose {
 		logutil.Verbose = true
@@ -148,6 +154,12 @@ func run() error {
 	}
 
 	log.Printf("API: %s", *apiEndpoint)
+	if *insecure {
+		log.Println("Warning: TLS certificate verification is disabled (-insecure); use only for isolated testing")
+	}
+	if parsedEndpoint.Scheme == "http" && !isLoopbackHost(parsedEndpoint.Hostname()) {
+		log.Println("Warning: API endpoint uses plaintext HTTP; push keys and SMART data will be sent unencrypted")
+	}
 
 	if logutil.Verbose {
 		dnsCtx, dnsCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -163,6 +175,7 @@ func run() error {
 	hostOS := smartctl.GetOSInfo()
 
 	apiClient := api.NewClient(*apiEndpoint, *pushKey, *insecure)
+	apiClient.UserAgent = "dsnode/" + versionDisplay
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -174,6 +187,9 @@ func run() error {
 		select {
 		case <-sigCh:
 			log.Println("Shutting down dsnode...")
+			// Restore default signal handling so a second Ctrl+C / SIGTERM
+			// force-exits immediately if shutdown is blocked on a hung disk.
+			signal.Stop(sigCh)
 			cancel()
 		case <-ctx.Done():
 		}
@@ -187,7 +203,7 @@ func run() error {
 	// An endpoint-only change is NOT an identity change: the same node keeps
 	// its ID, devices, and outbox. Re-registration is idempotent on the hub,
 	// so -register re-verifies the identity without creating a new node.
-	if state.NodeID != 0 && state.PushKey != *pushKey {
+	if state.NodeID != 0 && strings.TrimSpace(state.PushKey) != *pushKey {
 		log.Printf("Push key changed — discarding old node ID %d and re-registering", state.NodeID)
 		state.NodeID = 0
 		state.Devices = make(map[string]types.DeviceState)
@@ -232,6 +248,9 @@ func run() error {
 			if err := sleepCtx(ctx, 30*time.Second); err != nil {
 				return err
 			}
+		}
+		if resp.Payload.NodeID <= 0 {
+			return fmt.Errorf("register node: hub returned invalid node_id %d", resp.Payload.NodeID)
 		}
 		if state.NodeID != 0 && state.NodeID != resp.Payload.NodeID {
 			log.Printf("Node ID changed (%d -> %d) — clearing cached devices and outbox", state.NodeID, resp.Payload.NodeID)
@@ -284,21 +303,45 @@ func defaultConfigPath() string {
 	return filepath.Join(filepath.Dir(exe), "dsnode.toml")
 }
 
-func checkSmartctlAvailable(bin string) error {
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func resolveSmartctlBin(bin string) (string, error) {
 	if bin == "" {
 		bin = "smartctl"
 	}
-	if _, err := exec.LookPath(bin); err != nil {
-		var hint string
-		switch runtime.GOOS {
-		case "windows":
-			hint = "install smartmontools from https://www.smartmontools.org/wiki/Download (tick 'Add to PATH' during setup)"
-		case "darwin":
-			hint = "install smartmontools via 'brew install smartmontools'"
-		default:
-			hint = "install smartmontools via your package manager (e.g. 'apt install smartmontools')"
-		}
-		return fmt.Errorf("smartctl not found (%q): %s", bin, hint)
+	if path, err := exec.LookPath(bin); err == nil {
+		return path, nil
 	}
-	return nil
+	// launchd daemons on macOS and restricted systemd/sudo environments often
+	// omit Homebrew and sbin directories from PATH.
+	if bin == "smartctl" {
+		var candidates []string
+		switch runtime.GOOS {
+		case "darwin":
+			candidates = []string{"/opt/homebrew/bin/smartctl", "/usr/local/bin/smartctl", "/opt/local/sbin/smartctl"}
+		case "linux":
+			candidates = []string{"/usr/sbin/smartctl", "/sbin/smartctl", "/usr/local/sbin/smartctl", "/usr/local/bin/smartctl"}
+		}
+		for _, candidate := range candidates {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate, nil
+			}
+		}
+	}
+	var hint string
+	switch runtime.GOOS {
+	case "windows":
+		hint = "install smartmontools from https://www.smartmontools.org/wiki/Download (tick 'Add to PATH' during setup)"
+	case "darwin":
+		hint = "install smartmontools via 'brew install smartmontools'"
+	default:
+		hint = "install smartmontools via your package manager (e.g. 'apt install smartmontools')"
+	}
+	return "", fmt.Errorf("smartctl not found (%q): %s", bin, hint)
 }

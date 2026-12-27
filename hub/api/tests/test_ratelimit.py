@@ -50,3 +50,16 @@ def test_sweep_keeps_memory_bounded():
     assert len(limiter._failures) <= 10
     # The most recent key must still be tracked.
     assert limiter.retry_after("key-99") > 0
+
+
+def test_try_acquire_blocks_concurrent_burst():
+    limiter = LoginRateLimiter(max_failures=3, window_seconds=60)
+    assert limiter.try_acquire("k") == 0.0
+    assert limiter.try_acquire("k") == 0.0
+    assert limiter.try_acquire("k") == 0.0
+    # 4th concurrent attempt before any finish_acquire is blocked.
+    assert limiter.try_acquire("k") > 0.0
+
+    # Releasing one slot allows another attempt again.
+    limiter.finish_acquire("k", failed=False)
+    assert limiter.try_acquire("k") == 0.0

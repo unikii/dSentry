@@ -30,12 +30,18 @@ async def client():
     await init_sqlite()
 
     from app.routes.alerts import _test_alert_limiter
+    from app.routes.nodes import _register_node_limiter
+    from app.routes.oauth import _oauth_ip_limiter
+    from app.routes.push import _event_push_limiter
     from app.routes.sessions import _login_ip_limiter, _login_limiter
     from app.routes.users import _pw_change_limiter
-    _login_limiter._failures.clear()
-    _login_ip_limiter._failures.clear()
-    _test_alert_limiter._failures.clear()
-    _pw_change_limiter._failures.clear()
+    _login_limiter.clear()
+    _login_ip_limiter.clear()
+    _test_alert_limiter.clear()
+    _pw_change_limiter.clear()
+    _register_node_limiter.clear()
+    _oauth_ip_limiter.clear()
+    _event_push_limiter.clear()
 
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

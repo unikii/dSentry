@@ -64,10 +64,10 @@ export function formatDate(ts?: string | null): string {
   return d.toLocaleDateString(locale(), { year: "numeric", month: "short", day: "numeric" });
 }
 
-export function formatRelative(ts?: string | null): string {
+export function formatRelative(ts?: string | null, now = Date.now()): string {
   const d = parseUTC(ts);
   if (!d) return tStatic("time.never");
-  const diff = Date.now() - d.getTime();
+  const diff = now - d.getTime();
   const abs = Math.abs(diff);
   const past = diff >= 0;
   const mins = Math.floor(abs / 60_000);

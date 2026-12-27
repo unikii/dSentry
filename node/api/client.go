@@ -19,9 +19,10 @@ import (
 )
 
 type Client struct {
-	BaseURL string
-	PushKey string
-	HTTP    *http.Client
+	BaseURL   string
+	PushKey   string
+	UserAgent string
+	HTTP      *http.Client
 }
 
 type HTTPError struct {
@@ -80,11 +81,28 @@ func NewClient(baseURL, pushKey string, insecure bool) *Client {
 	}
 
 	return &Client{
-		BaseURL: baseURL,
-		PushKey: pushKey,
+		BaseURL:   baseURL,
+		PushKey:   pushKey,
+		UserAgent: "dsnode",
 		HTTP: &http.Client{
 			Transport: transport,
 			Timeout:   120 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("stopped after 10 redirects")
+				}
+				prev := via[len(via)-1].URL
+				// Never downgrade HTTPS to plaintext HTTP on redirect (Go's
+				// default policy copies Authorization across schemes on the
+				// same host).
+				if strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+					return errors.New("refusing HTTPS to HTTP redirect")
+				}
+				if !strings.EqualFold(prev.Host, req.URL.Host) {
+					req.Header.Del("Authorization")
+				}
+				return nil
+			},
 		},
 	}
 }
@@ -128,6 +146,9 @@ func (c *Client) doContext(
 	if c.PushKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.PushKey)
 	}
+	if c.UserAgent != "" {
+		req.Header.Set("User-Agent", c.UserAgent)
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -142,10 +163,31 @@ func (c *Client) doContext(
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBody))
 		// Drain remainder (up to a cap) so HTTP/1.1 keep-alive connections can be reused.
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxHTTPErrorDrain))
-		return &HTTPError{StatusCode: resp.StatusCode, Body: string(bodyBytes)}
+		return &HTTPError{StatusCode: resp.StatusCode, Body: sanitizeErrorBody(bodyBytes)}
 	}
 
-	return json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBody)).Decode(result)
+	decErr := json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBody)).Decode(result)
+	// Drain trailing whitespace/EOF so HTTP/1.1 keep-alive connections are reused.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return decErr
+}
+
+func sanitizeErrorBody(raw []byte) string {
+	const maxLen = 512
+	s := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, string(raw))
+	s = strings.TrimSpace(s)
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
 }
 
 func (c *Client) getContext(ctx context.Context, endpoint string, result any) error {
@@ -232,7 +274,10 @@ func (c *Client) PushRawsContext(ctx context.Context, nodeID int, raws map[int]t
 func (c *Client) PushEventsContext(ctx context.Context, nodeID int, events []types.DeviceEvent) error {
 	raws := make(map[int]types.RawEntry)
 	for _, evt := range events {
-		if len(evt.RawData) > 0 {
+		// Only move RawData into multipart parts when DeviceID > 0; events
+		// whose DeviceID was cleared after StatusNoKnownDevices keep RawData
+		// inline so multiple devices do not overwrite raws[0].
+		if evt.DeviceID > 0 && len(evt.RawData) > 0 {
 			raws[evt.DeviceID] = types.RawEntry{
 				Data:        evt.RawData,
 				CollectedAt: evt.CollectedAt,
@@ -240,7 +285,7 @@ func (c *Client) PushEventsContext(ctx context.Context, nodeID int, events []typ
 		}
 	}
 
-	eventsJSON, err := json.Marshal(withoutRawData(events))
+	eventsJSON, err := json.Marshal(withoutMultipartRawData(events))
 	if err != nil {
 		return fmt.Errorf("marshal events: %w", err)
 	}
@@ -256,14 +301,16 @@ func (c *Client) PushEventsContext(ctx context.Context, nodeID int, events []typ
 	return nil
 }
 
-// withoutRawData returns copies of the events with RawData cleared. The raw
-// bytes already travel as multipart parts; keeping them in the JSON copy sent
-// the same payload twice and could trip the hub's request-size limits.
-func withoutRawData(events []types.DeviceEvent) []types.DeviceEvent {
+// withoutMultipartRawData clears RawData on events whose attachment is already
+// carried as a multipart file part (DeviceID > 0), avoiding sending the same
+// payload twice while keeping inline RawData for hash-resolved events.
+func withoutMultipartRawData(events []types.DeviceEvent) []types.DeviceEvent {
 	out := make([]types.DeviceEvent, len(events))
 	copy(out, events)
 	for i := range out {
-		out[i].RawData = nil
+		if out[i].DeviceID > 0 {
+			out[i].RawData = nil
+		}
 	}
 	return out
 }

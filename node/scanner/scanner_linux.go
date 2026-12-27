@@ -13,19 +13,26 @@ func DevicePrefix() string {
 }
 
 func (s *Scanner) wwnFallback(deviceName string) string {
-	wwidPath := filepath.Join("/sys/class/block", deviceName, "device", "wwid")
+	// Resolve symlinks (e.g. /dev/disk/by-id/...) down to the kernel block name.
+	resolvedName := deviceName
+	if resolved, err := filepath.EvalSymlinks(fullDevicePath(deviceName)); err == nil {
+		resolvedName = trimDevicePrefix(resolved)
+	}
+	wwidPath := filepath.Join("/sys/class/block", resolvedName, "device", "wwid")
 	data, err := os.ReadFile(wwidPath)
 	if err != nil {
-		return s.wwnFromUdev(deviceName)
+		return s.wwnFromUdev(resolvedName)
 	}
-	wwn := strings.TrimSpace(string(data))
+	wwn := strings.ToLower(strings.TrimSpace(string(data)))
 	if strings.HasPrefix(wwn, "naa.") {
-		wwn = strings.TrimPrefix(wwn, "naa.")
+		// Match formatWWN / udev E:ID_WWN ("0x...") so DeviceHash stays stable
+		// regardless of whether WWN came from smartctl, sysfs, or udev.
+		wwn = "0x" + strings.TrimPrefix(wwn, "naa.")
 	}
 	if wwn != "" {
-		return strings.ToLower(wwn)
+		return wwn
 	}
-	return s.wwnFromUdev(deviceName)
+	return s.wwnFromUdev(resolvedName)
 }
 
 func (s *Scanner) wwnFromUdev(deviceName string) string {

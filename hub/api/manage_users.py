@@ -219,13 +219,19 @@ def _set_status(username: str, status: int) -> int:
     if row is None:
         con.close()
         sys.exit(f"user {username!r} not found")
-    con.execute("UPDATE users SET status = ? WHERE id = ?", (status, row["id"]))
-    if status != 0:
-        con.execute(
-            "UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
-            (row["id"],),
-        )
-    con.commit()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        con.execute("UPDATE users SET status = ? WHERE id = ?", (status, row["id"]))
+        if status != 0:
+            con.execute(
+                "UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL",
+                (row["id"],),
+            )
+        con.commit()
+    except Exception:
+        con.rollback()
+        con.close()
+        raise
     con.close()
     print(f"user {username!r} {'enabled' if status == 0 else 'disabled'}")
     return 0

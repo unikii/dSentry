@@ -61,51 +61,53 @@ function GuestOnly({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <LanguageProvider>
-        <EnvsProvider>
-          <AuthProvider>
-            <PrefsProvider>
-              <TooltipProvider>
-                <BrowserRouter>
-                  <Routes>
-                    <Route
-                      path="/login"
-                      element={
-                        <GuestOnly>
-                          <LoginPage />
-                        </GuestOnly>
-                      }
-                    />
-                    <Route path="/oauth/callback/:provider" element={<OAuthCallbackPage />} />
-                    <Route element={<RequireAuth />}>
-                      <Route element={<AppLayout />}>
-                        <Route index element={<RouteErrorBoundary><OverviewPage /></RouteErrorBoundary>} />
-                        <Route path="/devices" element={<RouteErrorBoundary><DevicesPage /></RouteErrorBoundary>}>
-                          <Route
-                            path=":deviceId"
-                            element={
-                              <RouteErrorBoundary>
-                                <DeviceDetailPage />
-                              </RouteErrorBoundary>
-                            }
-                          />
+    <ErrorBoundary>
+      <ThemeProvider>
+        <LanguageProvider>
+          <EnvsProvider>
+            <AuthProvider>
+              <PrefsProvider>
+                <TooltipProvider>
+                  <BrowserRouter>
+                    <Routes>
+                      <Route
+                        path="/login"
+                        element={
+                          <GuestOnly>
+                            <LoginPage />
+                          </GuestOnly>
+                        }
+                      />
+                      <Route path="/oauth/callback/:provider" element={<OAuthCallbackPage />} />
+                      <Route element={<RequireAuth />}>
+                        <Route element={<AppLayout />}>
+                          <Route index element={<RouteErrorBoundary><OverviewPage /></RouteErrorBoundary>} />
+                          <Route path="/devices" element={<RouteErrorBoundary><DevicesPage /></RouteErrorBoundary>}>
+                            <Route
+                              path=":deviceId"
+                              element={
+                                <RouteErrorBoundary>
+                                  <DeviceDetailPage />
+                                </RouteErrorBoundary>
+                              }
+                            />
+                          </Route>
+                          <Route path="/nodes" element={<RouteErrorBoundary><NodesPage /></RouteErrorBoundary>} />
+                          <Route path="/events" element={<RouteErrorBoundary><EventsPage /></RouteErrorBoundary>} />
+                          <Route path="/alerts" element={<RouteErrorBoundary><AlertsPage /></RouteErrorBoundary>} />
+                          <Route path="/settings" element={<RouteErrorBoundary><SettingsPage /></RouteErrorBoundary>} />
                         </Route>
-                        <Route path="/nodes" element={<RouteErrorBoundary><NodesPage /></RouteErrorBoundary>} />
-                        <Route path="/events" element={<RouteErrorBoundary><EventsPage /></RouteErrorBoundary>} />
-                        <Route path="/alerts" element={<RouteErrorBoundary><AlertsPage /></RouteErrorBoundary>} />
-                        <Route path="/settings" element={<RouteErrorBoundary><SettingsPage /></RouteErrorBoundary>} />
                       </Route>
-                    </Route>
-                    <Route path="*" element={<Navigate to="/" replace />} />
-                  </Routes>
-                </BrowserRouter>
-                <Toaster />
-              </TooltipProvider>
-            </PrefsProvider>
-          </AuthProvider>
-        </EnvsProvider>
-      </LanguageProvider>
-    </ThemeProvider>
+                      <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                  </BrowserRouter>
+                  <Toaster />
+                </TooltipProvider>
+              </PrefsProvider>
+            </AuthProvider>
+          </EnvsProvider>
+        </LanguageProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }

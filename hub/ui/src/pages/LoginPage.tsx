@@ -34,7 +34,7 @@ function oauthLoginUrl(provider: "github" | "google"): string {
 
 export function LoginPage() {
   const { t, lang, setLang } = useLanguage();
-  const { envs, loading: envsLoading } = useEnvs();
+  const { envs, loading: envsLoading, refresh: refreshEnvs } = useEnvs();
   const { signIn } = useAuth();
   const { resolved, setTheme } = useTheme();
   const navigate = useNavigate();
@@ -43,10 +43,34 @@ export function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [retryingEnvs, setRetryingEnvs] = useState(false);
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const from = (location.state as { from?: string } | null)?.from ?? "/";
+  const rawFrom = (location.state as { from?: string } | null)?.from;
+  const from = rawFrom && rawFrom.startsWith("/") && !rawFrom.startsWith("//") ? rawFrom : "/";
+
+  const startOAuth = (provider: "github" | "google") => {
+    try {
+      if (from !== "/") {
+        sessionStorage.setItem("dsentry.oauth.from", from);
+      } else {
+        sessionStorage.removeItem("dsentry.oauth.from");
+      }
+    } catch {
+      // sessionStorage may be unavailable in restricted contexts
+    }
+    globalThis.location.assign(oauthLoginUrl(provider));
+  };
+
+  const retryEnvs = async () => {
+    setRetryingEnvs(true);
+    try {
+      await refreshEnvs();
+    } finally {
+      setRetryingEnvs(false);
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -112,11 +136,20 @@ export function LoginPage() {
           </Button>
         </div>
         <div className="mx-auto flex w-full max-w-[392px] flex-1 flex-col justify-center py-4 md:py-10">
-          {envsLoading ? <Loader2 className="text-muted-foreground mx-auto size-6 animate-spin" /> : (
+          {envsLoading ? <Loader2 className="text-muted-foreground mx-auto size-6 animate-spin" /> : !envs ? (
+            <div className="flex flex-col items-center gap-4 text-center">
+              <AlertCircle className="text-destructive size-8" />
+              <p className="text-sm font-medium">{t("common.error")}</p>
+              <Button variant="outline" disabled={retryingEnvs} onClick={() => void retryEnvs()}>
+                {retryingEnvs && <Loader2 className="size-4 animate-spin" />}
+                {t("common.retry")}
+              </Button>
+            </div>
+          ) : (
             <>
               <h1 className="text-[32px] leading-tight font-semibold tracking-[-.045em] lg:text-[36px]">{t("login.welcome")}</h1>
               <p className="text-muted-foreground mt-2 mb-8 text-[15px]">{t("login.privateDesc")}</p>
-              {envs?.login_notify_banner && (
+              {envs.login_notify_banner && (
                 <p className="bg-info/8 text-info mb-5 flex gap-2 rounded-lg p-3 text-sm break-words">
                   <AlertCircle className="mt-0.5 size-4 shrink-0" />{envs.login_notify_banner}
                 </p>
@@ -124,12 +157,12 @@ export function LoginPage() {
               {isPublic ? (
                 <div className="grid gap-3">
                   {envs.oauth_providers.includes("github") && (
-                    <Button className="h-12 bg-[#172337] text-sm text-white" onClick={() => globalThis.location.assign(oauthLoginUrl("github"))}>
+                    <Button className="h-12 bg-[#172337] text-sm text-white hover:bg-[#172337]/90 dark:border dark:border-border" onClick={() => startOAuth("github")}>
                       <GithubIcon className="size-5" />{t("login.continueGithub")}
                     </Button>
                   )}
                   {envs.oauth_providers.includes("google") && (
-                    <Button variant="outline" className="h-12 text-sm" onClick={() => globalThis.location.assign(oauthLoginUrl("google"))}>
+                    <Button variant="outline" className="h-12 text-sm" onClick={() => startOAuth("google")}>
                       <GoogleIcon className="size-5" />{t("login.continueGoogle")}
                     </Button>
                   )}

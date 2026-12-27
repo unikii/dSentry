@@ -121,6 +121,11 @@ func computeSingleAtaStatus(id int, attr *AtaAttrInput) SmartAttrThresholdResult
 		// than the highest observed failure rate, not merely a warning.
 		worseThanObserved := false
 		if smartMetadata.DisplayType == AtaSmartAttributeDisplayTypeNormalized {
+			// Normalized values above maxHigh (e.g. WD's 200/253-based healthy
+			// scale) are strictly healthier than 100 and must not warn.
+			if value > maxHigh {
+				return result
+			}
 			worseThanObserved = value < minLow && lowAFR >= 0.10
 		} else if smartMetadata.Ideal == ObservedThresholdIdealLow {
 			worseThanObserved = value > maxHigh && highAFR >= 0.10

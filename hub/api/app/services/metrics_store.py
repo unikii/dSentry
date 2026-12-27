@@ -154,15 +154,18 @@ async def _latest_metrics_row(
     """
     lookback = settings.latest_metrics_lookback_hours
     selector = _selector(device_id, metric)
+    at = _time.time()
 
-    values = await vm_query(f"last_over_time({selector}[{lookback}h])")
+    values, stamps = await asyncio.gather(
+        vm_query(f"last_over_time({selector}[{lookback}h])", at=at),
+        vm_query(
+            f"timestamp({selector}) keep_metric_names",
+            at=at,
+            max_lookback=f"{lookback}h",
+        ),
+    )
     if not values:
         return None
-
-    stamps = await vm_query(
-        f"timestamp({selector}) keep_metric_names",
-        max_lookback=f"{lookback}h",
-    )
     stamp_by_name: dict[str, float] = {}
     for series in stamps:
         name = series.get("metric", {}).get("__name__")
@@ -319,10 +322,10 @@ async def _speed_metrics(
         seconds = int(at - start_ts)
     elif end_ts is not None:
         at = end_ts
-        seconds = {"hour": 3600, "day": 86400, "week": 604800}.get(period, 86400)
+        seconds = {"hour": 3600, "day": 86400, "week": 604800, "month": 30 * 86400}.get(period, 86400)
     else:
         at = _time.time()
-        seconds = {"hour": 3600, "day": 86400, "week": 604800}.get(period, 86400)
+        seconds = {"hour": 3600, "day": 86400, "week": 604800, "month": 30 * 86400}.get(period, 86400)
 
     if seconds <= 0:
         return {}
@@ -469,7 +472,9 @@ async def get_fleet_temperatures(db: Connection, user_id: int, period: str) -> l
         return []
 
     step, count = {"24h": (1800, 48), "7d": (10800, 56), "30d": (43200, 60)}[period]
-    end = int(_time.time())
+    # Align `end` to step boundaries so repeated dashboard refreshes hit
+    # VictoriaMetrics' query cache instead of busting it every second.
+    end = (int(_time.time()) // step) * step
     start = end - (count - 1) * step
     averages: dict[int, list[float]] = {t: [] for t in range(start, end + 1, step)}
     peaks: dict[int, float] = {}
@@ -477,6 +482,7 @@ async def get_fleet_temperatures(db: Connection, user_id: int, period: str) -> l
     # Bound selector length and VM response size independently of the node limit.
     for offset in range(0, len(ids), 200):
         batch = ids[offset:offset + 200]
+        batch_set = set(batch)
         selector = 'device_metric_temperature_celsius{device_id=~"' + "|".join(batch) + '"}'
         window = f"{selector}[{step}s]"
         means, maxima = await asyncio.gather(
@@ -485,13 +491,15 @@ async def get_fleet_temperatures(db: Connection, user_id: int, period: str) -> l
         )
         for is_peak, results in ((False, means), (True, maxima)):
             for series in results:
-                if series.get("metric", {}).get("device_id") not in batch:
+                if series.get("metric", {}).get("device_id") not in batch_set:
                     continue
                 for pair in series.get("values", []):
                     value = _pair_value(pair)
-                    if value is None or pair[0] not in averages:
+                    if value is None:
                         continue
-                    ts = pair[0]
+                    ts = int(pair[0])
+                    if ts not in averages:
+                        continue
                     if is_peak:
                         peaks[ts] = max(peaks.get(ts, value), value)
                     else:

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatBytes,
   formatNumber,
@@ -84,8 +84,14 @@ describe("isNodeOffline", () => {
 });
 
 describe("formatRelative", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("buckets elapsed time", () => {
-    const now = Date.now();
+    vi.useFakeTimers();
+    const now = Date.parse("2026-01-15T12:00:00Z");
+    vi.setSystemTime(now);
     expect(formatRelative(new Date(now - 30_000).toISOString())).toBe("just now");
     expect(formatRelative(new Date(now - 5 * 60_000).toISOString())).toBe("5m ago");
     expect(formatRelative(new Date(now - 3 * 3_600_000).toISOString())).toBe("3h ago");
@@ -93,7 +99,9 @@ describe("formatRelative", () => {
   });
 
   it("marks future timestamps", () => {
-    const now = Date.now();
+    vi.useFakeTimers();
+    const now = Date.parse("2026-01-15T12:00:00Z");
+    vi.setSystemTime(now);
     expect(formatRelative(new Date(now + 10 * 60_000).toISOString())).toBe("10m from now");
   });
 
@@ -105,7 +113,7 @@ describe("formatRelative", () => {
 
 describe("formatNumber", () => {
   it("uses locale grouping and em-dashes for junk", () => {
-    expect(formatNumber(1234567)).toBe((1234567).toLocaleString());
+    expect(formatNumber(1234567)).toBe((1234567).toLocaleString("en"));
     expect(formatNumber(null)).toBe("—");
     expect(formatNumber(Number.POSITIVE_INFINITY)).toBe("—");
   });

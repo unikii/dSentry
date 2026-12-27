@@ -27,6 +27,20 @@ func RegisterDevicesContext(
 	nodeID int,
 	scannedDevices []scanner.ScannedDevice,
 ) error {
+	return RegisterDevicesWithOptions(ctx, apiClient, stateManager, nodeID, scannedDevices, true)
+}
+
+// RegisterDevicesWithOptions registers newly discovered devices, optionally
+// omitting InitialMetrics when the caller is about to push the same cycle's
+// metrics immediately afterwards (avoiding duplicate TSDB points).
+func RegisterDevicesWithOptions(
+	ctx context.Context,
+	apiClient *api.Client,
+	stateManager *config.StateManager,
+	nodeID int,
+	scannedDevices []scanner.ScannedDevice,
+	includeInitialMetrics bool,
+) error {
 	state, err := stateManager.Load()
 	if err != nil {
 		return fmt.Errorf("loading state: %w", err)
@@ -111,12 +125,14 @@ func RegisterDevicesContext(
 			deviceByHash[toRegister[i].DeviceHash] = d
 		}
 
-		if parsed.MetricsErr != nil || parsed.Metrics == nil {
-			logutil.Debugf("Metrics unavailable for %s during registration: %v", d.DeviceName, parsed.MetricsErr)
-		} else {
-			metricsCopy := *parsed.Metrics
-			metricsCopy.DeviceHash = d.DeviceHash
-			toRegister[i].InitialMetrics = &metricsCopy
+		if includeInitialMetrics {
+			if parsed.MetricsErr != nil || parsed.Metrics == nil {
+				logutil.Debugf("Metrics unavailable for %s during registration: %v", d.DeviceName, parsed.MetricsErr)
+			} else {
+				metricsCopy := *parsed.Metrics
+				metricsCopy.DeviceHash = d.DeviceHash
+				toRegister[i].InitialMetrics = &metricsCopy
+			}
 		}
 	}
 

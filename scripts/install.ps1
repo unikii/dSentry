@@ -2,7 +2,7 @@
 #
 # Usage (behind Caddy/Nginx, the API base is https://hub.example.com/api;
 # when connecting directly to the hub API it is http://hub.example.com:9090):
-#   $env:GITHUB_REPO="unikii/dsentry"; $env:API_ENDPOINT="https://hub.example.com/api"; $env:PUSH_KEY="uuid_push_key"; iwr -useb https://raw.githubusercontent.com/unikii/dsentry/main/scripts/install.ps1 | iex
+#   $env:GITHUB_REPO='unikii/dsentry'; $env:API_ENDPOINT='https://hub.example.com/api'; $env:PUSH_KEY='uuid_push_key'; iwr -useb https://raw.githubusercontent.com/unikii/dsentry/main/scripts/install.ps1 | iex
 #
 # Or:
 #   .\install.ps1 -ApiEndpoint "https://hub.example.com/api" -PushKey "uuid_push_key" -GithubRepo "unikii/dsentry"
@@ -12,9 +12,10 @@
 
 param(
     [string]$ApiEndpoint = $env:API_ENDPOINT,
-    [string]$PushKey = $env:PUSH_KEY,
+    [string]$PushKey = $(if ($env:PUSH_KEY) { $env:PUSH_KEY } else { $env:DSENTRY_PUSH_KEY }),
     [string]$InstallDir = "C:\Program Files\dSentry",
     [string]$GithubRepo = $env:GITHUB_REPO,
+    [string]$Version = $env:DSNODE_VERSION,
     [switch]$SkipSmartctlCheck
 )
 
@@ -22,6 +23,9 @@ $ErrorActionPreference = "Stop"
 
 if (-not $GithubRepo) {
     $GithubRepo = "unikii/dsentry"
+}
+if (-not $Version) {
+    $Version = "latest"
 }
 
 if (-not $ApiEndpoint -or -not $PushKey) {
@@ -57,20 +61,33 @@ $ReleasesUrl = "https://github.com/$GithubRepo/releases"
 Write-Host "=== dsnode Installer ===" -ForegroundColor Green
 
 $os = "windows"
-$arch = switch ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture) {
-    "X64"  { "amd64" }
-    "Arm64" { "arm64" }
+# Detect OS architecture rather than ProcessArchitecture so 32-bit PowerShell
+# on 64-bit Windows still installs the native 64-bit binary.
+$rawArch = $null
+try {
+    $rawArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+} catch {
+    $rawArch = $null
+}
+if (-not $rawArch) {
+    $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+}
+$arch = switch -Regex ($rawArch) {
+    '^(X64|AMD64)$' { "amd64" }
+    '^ARM64$'       { "arm64" }
     default {
-        Write-Host "Unsupported architecture: $([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)" -ForegroundColor Red
+        Write-Host "Unsupported architecture: $rawArch" -ForegroundColor Red
         exit 1
     }
 }
 
 $binary = "dsnode-${os}-${arch}.exe"
-$downloadUrl = "${ReleasesUrl}/latest/download/${binary}"
-$checksumUrl = "${ReleasesUrl}/latest/download/${binary}.sha256"
+$releaseBase = if ($Version -eq "latest") { "${ReleasesUrl}/latest/download" } else { "${ReleasesUrl}/download/${Version}" }
+$downloadUrl = "${releaseBase}/${binary}"
+$checksumUrl = "${releaseBase}/${binary}.sha256"
 
 Write-Host "Platform: ${os}/${arch}"
+Write-Host "Version: ${Version}"
 Write-Host "Install dir: ${InstallDir}"
 Write-Host "Downloading: ${downloadUrl}"
 
@@ -87,8 +104,8 @@ $tmpChecksum = Join-Path $InstallDir "dsnode.exe.new.$PID.sha256"
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpBinary
-    Invoke-WebRequest -Uri $checksumUrl -OutFile $tmpChecksum
+    Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -OutFile $tmpBinary
+    Invoke-WebRequest -UseBasicParsing -Uri $checksumUrl -OutFile $tmpChecksum
 
     $checksumText = (Get-Content -Raw -Path $tmpChecksum).Trim()
     $expected = if ($checksumText) { ($checksumText -split '\s+')[0].ToUpper() } else { "" }
@@ -113,12 +130,20 @@ Write-Host "Registering node with dSentry..."
 # PowerShell 5.1 with $ErrorActionPreference = "Stop", redirecting stderr via
 # 2>&1 turns any stderr line into a terminating NativeCommandError, so relax
 # the preference around the native invocation and rely on $LASTEXITCODE.
+# Pass the push key via DSENTRY_PUSH_KEY so it does not appear in process args.
 $prevErrorAction = $ErrorActionPreference
+$prevEnvPushKey = $env:DSENTRY_PUSH_KEY
 $ErrorActionPreference = "Continue"
 try {
-    $regResult = & $binaryPath -register -api-endpoint $ApiEndpoint -push-key $PushKey 2>&1
+    $env:DSENTRY_PUSH_KEY = $PushKey
+    $regResult = & $binaryPath -register -api-endpoint $ApiEndpoint 2>&1
     $regExitCode = $LASTEXITCODE
 } finally {
+    if ($null -eq $prevEnvPushKey) {
+        Remove-Item Env:DSENTRY_PUSH_KEY -ErrorAction SilentlyContinue
+    } else {
+        $env:DSENTRY_PUSH_KEY = $prevEnvPushKey
+    }
     $ErrorActionPreference = $prevErrorAction
 }
 if ($regExitCode -ne 0) {
@@ -127,6 +152,13 @@ if ($regExitCode -ne 0) {
     exit 1
 }
 $regResult | ForEach-Object { Write-Host $_ }
+
+# Restrict dsnode.json (which stores the push key) to SYSTEM and Administrators
+# using locale-independent well-known SIDs.
+$statePath = Join-Path $InstallDir "dsnode.json"
+if ($isAdmin -and (Test-Path $statePath)) {
+    & icacls $statePath /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
+}
 
 Write-Host ""
 Write-Host "=== dsnode installed successfully ===" -ForegroundColor Green
@@ -150,7 +182,8 @@ Write-Host "  nssm set dsnode Start SERVICE_AUTO_START"
 Write-Host "  nssm start dsnode"
 Write-Host ""
 Write-Host "Option 2: Scheduled Task at startup (built in, elevated shell):"
-Write-Host "  `$action = New-ScheduledTaskAction -Execute '$binaryPath'"
+Write-Host "  `$action = New-ScheduledTaskAction -Execute '$binaryPath' -WorkingDirectory '$InstallDir'"
 Write-Host "  `$trigger = New-ScheduledTaskTrigger -AtStartup"
-Write-Host "  Register-ScheduledTask -TaskName dsnode -Action `$action -Trigger `$trigger -User SYSTEM -RunLevel Highest"
+Write-Host "  `$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)"
+Write-Host "  Register-ScheduledTask -TaskName dsnode -Action `$action -Trigger `$trigger -Settings `$settings -User SYSTEM -RunLevel Highest"
 Write-Host "  Start-ScheduledTask -TaskName dsnode"

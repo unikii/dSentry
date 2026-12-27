@@ -32,9 +32,12 @@ describe("formatMetricValue", () => {
     expect(formatMetricValue("nvme_critical_warning", 0x0b)).toBe("0x0B");
   });
 
-  it("em-dashes missing values", () => {
+  it("em-dashes missing and non-finite values", () => {
     expect(formatMetricValue("temperature_celsius", null)).toBe("—");
     expect(formatMetricValue("temperature_celsius", undefined)).toBe("—");
+    expect(formatMetricValue("temperature_celsius", Number.NaN)).toBe("—");
+    expect(formatMetricValue("temperature_celsius", Number.POSITIVE_INFINITY)).toBe("—");
+    expect(formatAxisValue("temperature_celsius", Number.NaN)).toBe("—");
   });
 });
 

@@ -569,3 +569,147 @@ async def test_node_cross_user_mutation_does_not_reveal_existence(client, auth_h
             )
             await db.execute("DELETE FROM users WHERE username = 'other_user_oracle'")
             await db.commit()
+
+
+async def test_push_events_device_id_zero_does_not_500(client, auth_headers):
+    node_id, push_key = await _create_node(client, auth_headers)
+    payload = [
+        {
+            "device_id": 0,
+            "device_hash": f"unknown-{uuid.uuid4().hex}",
+            "event_type": "device_smart_fail",
+            "note": "unregistered disk",
+        }
+    ]
+    resp = await client.post(
+        f"/nodes/{node_id}/events",
+        files={"events": (None, json.dumps(payload))},
+        headers=_push_headers(push_key),
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == 0, body
+
+
+async def test_stale_event_replay_does_not_overwrite_newer_device_status(
+    client, auth_headers
+):
+    node_id, push_key = await _create_node(client, auth_headers)
+    dev_hash = f"dev-replay-{uuid.uuid4().hex}"
+    device_id = await _create_device(client, auth_headers, node_id, push_key, dev_hash)
+
+    # First deliver a newer recovery event (sets smart_status = 0).
+    newer = [
+        {
+            "device_id": device_id,
+            "device_hash": dev_hash,
+            "event_type": "device_smart_success",
+            "collected_at": "2026-06-01T12:00:00Z",
+            "note": "recovered",
+        }
+    ]
+    resp1 = await client.post(
+        f"/nodes/{node_id}/events",
+        files={"events": (None, json.dumps(newer))},
+        headers=_push_headers(push_key),
+    )
+    assert resp1.json()["status"] == 0
+
+    # Now replay an older failure event from an outbox; smart_status must stay 0.
+    older = [
+        {
+            "device_id": device_id,
+            "device_hash": dev_hash,
+            "event_type": "device_smart_fail",
+            "collected_at": "2026-06-01T11:00:00Z",
+            "note": "stale fail",
+        }
+    ]
+    resp2 = await client.post(
+        f"/nodes/{node_id}/events",
+        files={"events": (None, json.dumps(older))},
+        headers=_push_headers(push_key),
+    )
+    assert resp2.json()["status"] == 0
+
+    async with open_db() as db:
+        cur = await db.execute(
+            "SELECT smart_status FROM device WHERE id = ?", (device_id,)
+        )
+        row = await cur.fetchone()
+        assert row["smart_status"] == 0
+
+
+async def test_push_metas_empty_dict_does_not_wipe_existing_metadata(
+    client, auth_headers
+):
+    node_id, push_key = await _create_node(client, auth_headers)
+    dev_hash = f"dev-meta-{uuid.uuid4().hex}"
+    device_id = await _create_device(client, auth_headers, node_id, push_key, dev_hash)
+
+    resp = await client.post(
+        f"/nodes/{node_id}/metas",
+        json={
+            "metas": [
+                {
+                    "device_hash": dev_hash,
+                    "meta_hash": "meta-2",
+                    "device_meta": {},
+                }
+            ]
+        },
+        headers=_push_headers(push_key),
+    )
+    assert resp.json()["status"] == 0
+
+    async with open_db() as db:
+        cur = await db.execute(
+            "SELECT model_name, meta_hash FROM device WHERE id = ?", (device_id,)
+        )
+        row = await cur.fetchone()
+        assert row["model_name"] == "Test Disk"
+        assert row["meta_hash"] == "meta-2"
+
+
+async def test_device_raw_pruning_enforces_max_raw_per_device(
+    client, auth_headers, monkeypatch
+):
+    from app.config import settings
+    from app.services.device import insert_device_raw
+
+    node_id, push_key = await _create_node(client, auth_headers)
+    device_id = await _create_device(client, auth_headers, node_id, push_key)
+    monkeypatch.setattr(settings, "max_raw_per_device", 3)
+
+    async with open_db() as db:
+        for i in range(5):
+            await insert_device_raw(
+                db,
+                device_id,
+                f"raw-{i}".encode(),
+                collected_at=f"2026-06-01 00:0{i}:00",
+            )
+        await db.commit()
+        cur = await db.execute(
+            "SELECT raw_output FROM device_raw WHERE device_id = ? ORDER BY datetime(add_at) ASC, id ASC",
+            (device_id,),
+        )
+        rows = [r["raw_output"] for r in await cur.fetchall()]
+        assert rows == [b"raw-2", b"raw-3", b"raw-4"]
+
+
+def test_metrics_line_protocol_int64_bounds_and_newline_escaping():
+    from app.metrics import _escape_measurement, _escape_token, _format_field_value
+
+    assert _format_field_value(2**63) is None
+    assert _format_field_value(-(2**63) - 1) is None
+    assert _format_field_value(2**63 - 1) == f"{2**63 - 1}i"
+    assert _escape_measurement("dev\nmetric\r") == "devmetric"
+    assert _escape_token("tag\nval\r") == "tagval"
+
+
+def test_config_rejects_non_finite_vm_timeout():
+    with pytest.raises(ValidationError):
+        Settings(victoriametrics_timeout_seconds=float("nan"))
+    with pytest.raises(ValidationError):
+        Settings(victoriametrics_timeout_seconds=float("inf"))

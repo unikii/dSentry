@@ -70,20 +70,24 @@ async def update_user(
             return APIResponse.fail("Invalid username", status=1)
 
     pw_hash: str | None = None
+    expected_stored_hash: str | None = user_row.get("password_hash")
     if body.password:
         pw_key = str(user_id)
-        if _pw_change_limiter.retry_after(pw_key) > 0:
+        if _pw_change_limiter.try_acquire(pw_key) > 0:
             return APIResponse.fail("Too many failed password attempts, please try again later", status=1, notify=True)
-        stored_hash = user_row.get("password_hash")
-        if stored_hash:
-            # Changing an existing password requires proving you know the
-            # current one, so a stolen token alone cannot take over the account.
-            if not body.current_password:
-                return APIResponse.fail("Current password required to change password", status=1)
-            valid = await asyncio.to_thread(verify_password, stored_hash, body.current_password)
-            if not valid:
-                _pw_change_limiter.record_failure(pw_key)
-                return APIResponse.fail("Current password is incorrect", status=1)
+        pw_failed = True
+        try:
+            if expected_stored_hash:
+                # Changing an existing password requires proving you know the
+                # current one, so a stolen token alone cannot take over the account.
+                if not body.current_password:
+                    return APIResponse.fail("Current password required to change password", status=1)
+                valid = await asyncio.to_thread(verify_password, expected_stored_hash, body.current_password)
+                if not valid:
+                    return APIResponse.fail("Current password is incorrect", status=1)
+            pw_failed = False
+        finally:
+            _pw_change_limiter.finish_acquire(pw_key, failed=pw_failed)
         _pw_change_limiter.reset(pw_key)
         # Compute Argon2 hash BEFORE opening the SQLite write lock.
         pw_hash = await asyncio.to_thread(hash_password, body.password)
@@ -91,6 +95,16 @@ async def update_user(
     updated_user: dict = user_row
     if new_username or pw_hash:
         async with write_tx(db):
+            # Re-verify session liveness inside the write lock so a session
+            # revoked by a concurrent password change cannot overwrite it.
+            sess_cur = await db.execute(
+                "SELECT revoked_at FROM sessions WHERE id = ? AND user_id = ?",
+                (current_session_id, user_id),
+            )
+            sess_row = await sess_cur.fetchone()
+            if sess_row is None or sess_row["revoked_at"] is not None:
+                return APIResponse.fail("Session is no longer valid", status=1)
+
             if new_username:
                 cursor = await db.execute(
                     "SELECT id FROM users WHERE username = ? AND id != ?",
@@ -107,15 +121,21 @@ async def update_user(
             if pw_hash:
                 sets.append("password_hash = ?")
                 args.append(pw_hash)
+
+            where = "id = ?"
             args.append(user_id)
+            if pw_hash:
+                where += " AND password_hash IS ?"
+                args.append(expected_stored_hash)
 
             cursor = await db.execute(
-                f"UPDATE users SET {', '.join(sets)} WHERE id = ? RETURNING *",
+                f"UPDATE users SET {', '.join(sets)} WHERE {where} RETURNING *",
                 args,
             )
             updated_row = await cursor.fetchone()
-            if updated_row is not None:
-                updated_user = dict(updated_row)
+            if updated_row is None:
+                return APIResponse.fail("Password was modified concurrently; please retry", status=1)
+            updated_user = dict(updated_row)
 
             if pw_hash:
                 # Atomically invalidate every other issued session in the same tx.

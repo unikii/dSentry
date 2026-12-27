@@ -20,7 +20,7 @@ from typing import Any, AsyncIterator
 import httpx
 
 from app.config import settings
-from app.constants import MAX_VM_EXPORT_BYTES
+from app.constants import MAX_VM_EXPORT_BYTES, SQLITE_INT64_MAX, SQLITE_INT64_MIN
 
 logger = logging.getLogger("dsentry.metrics")
 
@@ -218,17 +218,23 @@ async def write_metrics_best_effort(payload: str, context: str) -> None:
 
 
 async def metrics_health() -> bool:
-    """Check whether VictoriaMetrics is reachable."""
+    """Check whether VictoriaMetrics is reachable without blocking healthchecks."""
     try:
         async with _client() as client:
-            resp = await client.get(f"{_base_url()}/health")
+            resp = await client.get(f"{_base_url()}/health", timeout=3.0)
         return resp.status_code == 200
     except Exception:
         return False
 
 
 def _escape_measurement(s: str) -> str:
-    return s.replace("\\", "\\\\").replace(" ", "\\ ").replace(",", "\\,")
+    return (
+        s.replace("\\", "\\\\")
+        .replace(" ", "\\ ")
+        .replace(",", "\\,")
+        .replace("\n", "")
+        .replace("\r", "")
+    )
 
 
 def _escape_token(s: str) -> str:
@@ -238,6 +244,8 @@ def _escape_token(s: str) -> str:
         .replace(" ", "\\ ")
         .replace(",", "\\,")
         .replace("=", "\\=")
+        .replace("\n", "")
+        .replace("\r", "")
     )
 
 
@@ -246,11 +254,14 @@ def _format_field_value(v: object) -> str | None:
 
     Node-supplied values must never be interpolated raw: strings are quoted
     and escaped so a value containing a newline cannot inject additional
-    points, and non-scalar values are dropped instead of corrupting the line.
+    points, and non-scalar or out-of-range values are dropped instead of
+    poisoning the batch write.
     """
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, int):
+        if not (SQLITE_INT64_MIN <= v <= SQLITE_INT64_MAX):
+            return None
         return f"{v}i"
     if isinstance(v, float):
         if v != v or v in (float("inf"), float("-inf")):

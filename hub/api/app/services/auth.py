@@ -69,31 +69,47 @@ def resolve_jwt_secret() -> str:
 
     secret_file = Path(settings.sqlite_path).parent / "jwt_secret"
     if secret_file.exists():
-        settings.jwt_secret = secret_file.read_text().strip()
-        if settings.jwt_secret:
-            logger.warning("JWT_SECRET not set — using generated secret from %s", secret_file)
-            return settings.jwt_secret
-
-    settings.jwt_secret = secrets.token_urlsafe(48)
-    try:
-        secret_file.parent.mkdir(parents=True, exist_ok=True)
-        # Create atomically with mode 0600 so the secret is never world-readable
-        # even briefly between file creation and chmod.
-        fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            os.write(fd, settings.jwt_secret.encode("utf-8"))
-        finally:
-            os.close(fd)
-        logger.warning(
-            "JWT_SECRET not set — generated a random secret and saved it to %s "
-            "(deleting the file invalidates all issued tokens)", secret_file
-        )
-    except FileExistsError:
+            secret_file.chmod(0o600)
+        except OSError:
+            pass
         existing = secret_file.read_text().strip()
         if existing:
             settings.jwt_secret = existing
+            logger.warning("JWT_SECRET not set — using generated secret from %s", secret_file)
+            return settings.jwt_secret
+
+    candidate = secrets.token_urlsafe(48)
+    tmp_file = secret_file.parent / f".jwt_secret.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    try:
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        # Write the complete secret to a private temp file first, then link it
+        # atomically into place so a concurrent worker can never read an empty
+        # or half-written jwt_secret file.
+        fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, candidate.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp_file, secret_file)
+            settings.jwt_secret = candidate
+            logger.warning(
+                "JWT_SECRET not set — generated a random secret and saved it to %s "
+                "(deleting the file invalidates all issued tokens)", secret_file
+            )
+        except FileExistsError:
+            existing = secret_file.read_text().strip()
+            settings.jwt_secret = existing or candidate
     except OSError as e:
+        settings.jwt_secret = candidate
         logger.warning("JWT_SECRET not set — generated a random secret for this run (could not persist to %s: %s)", secret_file, e)
+    finally:
+        try:
+            tmp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
     return settings.jwt_secret
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Thermometer } from "lucide-react";
 import { getFleetTemperatures, type TemperaturePoint } from "@/client";
@@ -13,6 +13,7 @@ const series = [["average", "var(--chart-1)"], ["highest", "var(--chart-2)"]] as
 
 export function FleetTemperature({ updated }: { updated: number }) {
   const { t, lang } = useLanguage();
+  const gradientPrefix = useId();
   const [period, setPeriod] = useState<Period>("24h");
   const [points, setPoints] = useState<TemperaturePoint[]>();
   const [failed, setFailed] = useState(false);
@@ -42,7 +43,7 @@ export function FleetTemperature({ updated }: { updated: number }) {
         <h2 className="section-title">{t("overview.temperatures")}</h2>
         <div className="bg-secondary flex rounded-lg p-0.5">
           {periods.map(p => (
-            <button key={p} className={cn("text-muted-foreground rounded-md px-3 py-1 text-xs font-medium", p === period && "bg-card text-foreground shadow-xs")}
+            <button key={p} type="button" className={cn("text-muted-foreground rounded-md px-3 py-1 text-xs font-medium", p === period && "bg-card text-foreground shadow-xs")}
               aria-pressed={p === period} onClick={() => { if (period !== p) { setPoints(undefined); setFailed(false); setPeriod(p); } }}>{p}</button>
           ))}
         </div>
@@ -56,13 +57,13 @@ export function FleetTemperature({ updated }: { updated: number }) {
         {failed || (points && !count) ? (
           <div className="text-muted-foreground flex h-full flex-col items-center justify-center gap-2 text-sm">
             <Thermometer className="size-6" />{t(failed ? "overview.tempFailed" : "overview.noTemp")}
-            {failed && <button className="small-link" onClick={() => { setFailed(false); setPoints(undefined); setRetry(n => n + 1); }}>{t("common.retry")}</button>}
+            {failed && <button type="button" className="small-link" onClick={() => { setFailed(false); setPoints(undefined); setRetry(n => n + 1); }}>{t("common.retry")}</button>}
           </div>
         ) : !points ? <Skeleton className="h-full" /> : (
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={points} margin={{ top: 8, bottom: 0, left: 0, right: 8 }}>
               <defs>
-                {series.map(([key, color]) => <linearGradient key={key} id={key} x1="0" y1="0" x2="0" y2="1">
+                {series.map(([key, color]) => <linearGradient key={key} id={`${gradientPrefix}-${key}`} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0" stopColor={color} stopOpacity={key === "average" ? .2 : .09} />
                   <stop offset="1" stopColor={color} stopOpacity={0} />
                 </linearGradient>)}
@@ -75,7 +76,7 @@ export function FleetTemperature({ updated }: { updated: number }) {
               <Tooltip labelFormatter={ts => new Date(Number(ts) * 1000).toLocaleString(lang)}
                 contentStyle={{ background: "var(--card)", borderColor: "var(--border)", borderRadius: 10, fontSize: 12 }} />
               {series.map(([key, color]) => <Area key={key} dataKey={key} name={t(`overview.${key}`)} type="monotone"
-                isAnimationActive={false} stroke={color} strokeWidth={2.2} fillOpacity={1} fill={`url(#${key})`} unit=" °C"
+                isAnimationActive={false} stroke={color} strokeWidth={2.2} fillOpacity={1} fill={`url(#${gradientPrefix}-${key})`} unit=" °C"
                 dot={count < 10 || points.some(p => p.average === null) ? { r: 2, fill: color, strokeWidth: 0 } : false} />)}
             </AreaChart>
           </ResponsiveContainer>

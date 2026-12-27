@@ -22,6 +22,11 @@ type Scanner struct {
 type ScannedDevice struct {
 	DeviceName string
 	DeviceType string
+	// Skipped is true when the disk was present in smartctl --scan, but
+	// querying SMART data failed transiently or was skipped due to standby/sleep
+	// power mode (-n standby). The loop treats skipped disks as still attached
+	// so it does not emit false device_missing alerts.
+	Skipped    bool
 	RawOutput  []byte
 	Parsed     *smartctl.ParsedOutput
 	Meta       *smartctl.DeviceMeta
@@ -33,7 +38,10 @@ func New(cfg *config.Config) *Scanner {
 	return &Scanner{Config: cfg}
 }
 
-const smartctlTimeout = 120 * time.Second
+const (
+	smartctlTimeout   = 120 * time.Second
+	smartctlWaitDelay = 5 * time.Second
+)
 
 type ScanDevice struct {
 	Name string `json:"name"`
@@ -54,17 +62,26 @@ func (s *Scanner) RunSmartctlScanContext(parent context.Context) ([]ScannedDevic
 	ctx, cancel := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
-	output, err := cmd.Output()
-	if err != nil {
-		if parent.Err() != nil {
-			return nil, parent.Err()
-		}
-		return nil, fmt.Errorf("smartctl scan failed: %w", err)
+	cmd.WaitDelay = smartctlWaitDelay
+	output, cmdErr := cmd.Output()
+	if parent.Err() != nil {
+		return nil, parent.Err()
 	}
 
+	// smartctl --scan / --scan-open can exit non-zero when one bridge or
+	// controller fails while still emitting valid JSON for all other drives.
 	var scanResult ScanResult
-	if err := json.Unmarshal(output, &scanResult); err != nil {
-		return nil, fmt.Errorf("parsing scan output: %w", err)
+	if len(output) > 0 {
+		if err := json.Unmarshal(output, &scanResult); err == nil {
+			devices := groupScannedDevices(scanResult, s.Config.Devices)
+			devices = s.resolveDarwinIOServiceDevices(parent, devices)
+			return devices, nil
+		} else if cmdErr == nil {
+			return nil, fmt.Errorf("parsing scan output: %w", err)
+		}
+	}
+	if cmdErr != nil {
+		return nil, fmt.Errorf("smartctl scan failed: %w", cmdErr)
 	}
 
 	devices := groupScannedDevices(scanResult, s.Config.Devices)
@@ -92,19 +109,28 @@ func (s *Scanner) PopulateDeviceInfoContext(parent context.Context, devices []Sc
 
 		rawOutput, err := s.RunSmartctlXallContext(parent, d.DeviceName, d.DeviceType)
 		if err != nil {
+			d.Skipped = true
 			log.Printf("Warning: skipping %s (%s): smartctl xall failed: %v", d.DeviceName, d.DeviceType, err)
 			continue
 		}
 		d.RawOutput = rawOutput
 
+		if smartctl.IsStandbyOutput(rawOutput) {
+			d.Skipped = true
+			logutil.Debugf("Skipping %s (%s): drive is in standby/sleep mode", d.DeviceName, d.DeviceType)
+			continue
+		}
+
 		parsed, err := smartctl.ParseOutput(rawOutput)
 		if err != nil {
+			d.Skipped = true
 			log.Printf("Warning: skipping %s: parsing SMART output failed: %v", d.DeviceName, err)
 			continue
 		}
 		output := parsed.Output
 
 		if output.ModelName == "" && output.SerialNumber == "" {
+			d.Skipped = true
 			log.Printf("Warning: skipping %s: SMART output has no identifying information", d.DeviceName)
 			continue
 		}
@@ -155,13 +181,15 @@ func fullDevicePath(deviceName string) string {
 
 func isMultiDiskRAIDType(deviceType string) bool {
 	lower := strings.ToLower(deviceType)
-	return strings.Contains(lower, ",") ||
-		strings.Contains(lower, "megaraid") ||
-		strings.Contains(lower, "3ware") ||
-		strings.Contains(lower, "areca") ||
-		strings.Contains(lower, "cciss") ||
-		strings.Contains(lower, "aacraid") ||
-		strings.Contains(lower, "hpt")
+	for _, prefix := range []string{
+		"megaraid", "3ware", "areca", "cciss", "aacraid", "hpt",
+		"sssraid", "intelliprop", "jmb39x", "jms56x",
+	} {
+		if strings.Contains(lower, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func fallbackSmartctlArgs(fullName, deviceType string, includeJSON bool) []string {
@@ -169,7 +197,7 @@ func fallbackSmartctlArgs(fullName, deviceType string, includeJSON bool) []strin
 	if includeJSON {
 		args = append(args, "--json")
 	}
-	if isMultiDiskRAIDType(deviceType) {
+	if deviceType != "" && deviceType != "scsi" && deviceType != "ata" {
 		args = append(args, "--device", deviceType)
 	}
 	return append(args, fullName)
@@ -186,12 +214,17 @@ func (s *Scanner) RunSmartctlXallContext(parent context.Context, deviceName, dev
 	ctx, cancel := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = smartctlWaitDelay
 	// smartctl exits non-zero on failing drives (or unreadable error logs)
 	// while still emitting usable JSON, so the error is only reported when
 	// the output turns out to be unusable.
 	output, primaryErr := cmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
+	}
+	// Do not spend a second 120s timeout on a disk that already hung.
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("smartctl timed out for %s: %w", deviceName, ctx.Err())
 	}
 
 	if len(output) > 0 {
@@ -201,10 +234,11 @@ func (s *Scanner) RunSmartctlXallContext(parent context.Context, deviceName, dev
 		}
 	}
 
-	// fallback: retry with -a (preserving --device for RAID controller slots)
+	// fallback: retry with -a (preserving --device for RAID/USB bridge types)
 	ctx2, cancel2 := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel2()
 	fbCmd := exec.CommandContext(ctx2, bin, fallbackSmartctlArgs(fullName, deviceType, true)...)
+	fbCmd.WaitDelay = smartctlWaitDelay
 	output2, fbErr := fbCmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
@@ -235,18 +269,23 @@ func (s *Scanner) RunSmartctlPlainContext(parent context.Context, deviceName, de
 	ctx, cancel := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = smartctlWaitDelay
 	stdout, primaryErr := cmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
+	}
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("smartctl plain timed out for %s: %w", deviceName, ctx.Err())
 	}
 	if len(stdout) > 0 {
 		return stdout, nil
 	}
 
-	// fallback: -a (preserving --device for RAID controller slots)
+	// fallback: -a (preserving --device for RAID/USB bridge types)
 	ctx2, cancel2 := context.WithTimeout(parent, smartctlTimeout)
 	defer cancel2()
 	fbCmd := exec.CommandContext(ctx2, bin, fallbackSmartctlArgs(fullName, deviceType, false)...)
+	fbCmd.WaitDelay = smartctlWaitDelay
 	stdout2, fbErr := fbCmd.Output()
 	if parent.Err() != nil {
 		return nil, parent.Err()
@@ -286,8 +325,14 @@ func (s *Scanner) smartctlArgs(deviceName, deviceType string, includeJSON bool) 
 
 func stripJSONFlags(args []string) []string {
 	plainArgs := make([]string, 0, len(args))
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--json" || arg == "-j" || strings.HasPrefix(arg, "--json=") {
+			continue
+		}
+		// Never mutate flags that take an immediate argument (e.g. -dusbjmicron).
+		if strings.HasPrefix(arg, "-d") || strings.HasPrefix(arg, "-T") || strings.HasPrefix(arg, "-n") || strings.HasPrefix(arg, "-l") {
+			plainArgs = append(plainArgs, arg)
 			continue
 		}
 		if len(arg) > 2 && arg[0] == '-' && arg[1] != '-' && strings.ContainsRune(arg[1:], 'j') {
@@ -322,8 +367,8 @@ func groupScannedDevices(scanResult ScanResult, overrides []config.DeviceOverrid
 	grouped := make(map[string][]ScannedDevice)
 
 	for _, d := range scanResult.Devices {
-		devicePath := strings.ToLower(d.Name)
 		deviceName := trimDevicePrefix(d.Name)
+		devicePath := strings.ToLower(fullDevicePath(deviceName))
 
 		grouped[devicePath] = append(grouped[devicePath], ScannedDevice{
 			DeviceName: deviceName,
@@ -332,14 +377,14 @@ func groupScannedDevices(scanResult ScanResult, overrides []config.DeviceOverrid
 	}
 
 	for _, override := range overrides {
-		overridePath := strings.ToLower(override.Device)
+		displayName := trimDevicePrefix(override.Device)
+		overridePath := strings.ToLower(fullDevicePath(displayName))
 
 		if override.Ignore {
 			delete(grouped, overridePath)
 			continue
 		}
 
-		displayName := trimDevicePrefix(override.Device)
 		if len(override.Type) > 0 {
 			newGroup := make([]ScannedDevice, 0, len(override.Type))
 			for _, dt := range override.Type {

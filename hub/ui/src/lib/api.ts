@@ -1,4 +1,5 @@
 import { client } from "@/client/client.gen";
+import { storageGet } from "@/lib/storage";
 
 export const TOKEN_KEY = "dsentry.token";
 export const USER_KEY = "dsentry.user";
@@ -27,9 +28,13 @@ export const GITHUB_URL: string = `https://github.com/${GITHUB_REPO}`;
 client.setConfig({ baseUrl: API_BASE });
 
 client.interceptors.request.use((request) => {
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (token) {
-    request.headers.set("Authorization", `Bearer ${token}`);
+  // Respect an explicit Authorization header (e.g., logout() revoking a
+  // captured previous token after localStorage has already rotated).
+  if (!request.headers.has("Authorization")) {
+    const token = storageGet(TOKEN_KEY);
+    if (token) {
+      request.headers.set("Authorization", `Bearer ${token}`);
+    }
   }
   return request;
 });
@@ -90,18 +95,25 @@ interface EnvelopeShape {
 export async function unwrap<Envelope>(p: SdkResult<Envelope>): Promise<PayloadOf<Envelope>>;
 export async function unwrap<T>(p: SdkResult): Promise<T>;
 export async function unwrap<T>(p: SdkResult): Promise<PayloadOf<T> | T> {
-  let result: { data?: unknown; error?: unknown; response?: Response };
+  const tokenAtStart = storageGet(TOKEN_KEY);
+  let result: { data?: unknown; error?: unknown; response?: Response; request?: Request };
   try {
     result = await p;
   } catch (e) {
     throw new ApiError(e instanceof Error ? e.message : "Network error", 1);
   }
 
-  const { data, error, response } = result;
+  const { data, error, response, request } = result;
   const body = (data ?? error) as EnvelopeShape | undefined;
 
   if (response?.status === 401) {
-    globalThis.dispatchEvent?.(new CustomEvent(UNAUTHORIZED_EVENT));
+    const isLogout =
+      request?.method === "DELETE" && new URL(request.url, globalThis.location?.origin ?? "http://localhost").pathname.endsWith("/sessions");
+    if (!isLogout) {
+      globalThis.dispatchEvent?.(
+        new CustomEvent(UNAUTHORIZED_EVENT, { detail: { token: tokenAtStart } }),
+      );
+    }
     throw new ApiError(body?.message || "Unauthorized", body?.status ?? 1, body?.notify ?? false, 401);
   }
 

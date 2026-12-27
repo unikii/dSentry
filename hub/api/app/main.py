@@ -9,10 +9,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app.config import RETENTION_RE, settings
-from app.database import init_sqlite, open_db
+from app.database import init_sqlite, open_db, write_tx
 from app.metrics import close_metrics_client, init_metrics_client, metrics_health
 from app.models.common import APIResponse, NamedResp
-from app.services.alerts import process_pending_event_alerts
+from app.services.alerts import process_pending_event_alerts, shutdown_alert_executor
 from app.services.auth import resolve_jwt_secret
 import app.routes.devices as devices
 import app.routes.events as events
@@ -56,16 +56,16 @@ async def _ensure_private_admin(db) -> None:
     starts without a password and signs in without one; the owner may set a
     password under Settings, from which point it is required.
     """
-    cursor = await db.execute("SELECT COUNT(*) AS n FROM users")
-    row = await cursor.fetchone()
-    if row and row["n"] > 0:
-        logger.info("Users already exist — skipping admin bootstrap")
-        return
+    async with write_tx(db):
+        cursor = await db.execute("SELECT COUNT(*) AS n FROM users")
+        row = await cursor.fetchone()
+        if row and row["n"] > 0:
+            logger.info("Users already exist — skipping admin bootstrap")
+            return
 
-    await db.execute(
-        "INSERT INTO users (id, username, password_hash) VALUES (1, 'admin', NULL)",
-    )
-    await db.commit()
+        await db.execute(
+            "INSERT OR IGNORE INTO users (id, username, password_hash) VALUES (1, 'admin', NULL)",
+        )
     logger.info("Default admin user created (no password set)")
 
 
@@ -114,6 +114,7 @@ async def lifespan(app: FastAPI):
         retry_task.cancel()
         await asyncio.gather(retry_task, return_exceptions=True)
         await close_metrics_client()
+        shutdown_alert_executor()
         logger.info("dSentry shut down")
 
 
@@ -128,6 +129,65 @@ app = FastAPI(
     lifespan=lifespan,
     **_docs_kwargs,
 )
+
+_MAX_REQUEST_BODY_BYTES = 20 * 1024 * 1024
+
+
+class _MaxBodySizeMiddleware:
+    """Enforce a hard HTTP request body cap even when API is accessed directly."""
+
+    def __init__(self, app, max_bytes: int = _MAX_REQUEST_BODY_BYTES):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        for key, value in scope.get("headers", ()):
+            if key.lower() == b"content-length":
+                try:
+                    if int(value) > self.max_bytes:
+                        resp = JSONResponse(
+                            status_code=413,
+                            content=APIResponse.fail("Request body too large", status=1).model_dump(),
+                        )
+                        await resp(scope, receive, send)
+                        return
+                except ValueError:
+                    pass
+                break
+
+        received = 0
+        too_large = False
+
+        async def limited_receive():
+            nonlocal received, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                body = message.get("body", b"")
+                received += len(body)
+                if received > self.max_bytes:
+                    too_large = True
+                    raise _BodyTooLargeError()
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except _BodyTooLargeError:
+            resp = JSONResponse(
+                status_code=413,
+                content=APIResponse.fail("Request body too large", status=1).model_dump(),
+            )
+            await resp(scope, receive, send)
+
+
+class _BodyTooLargeError(Exception):
+    pass
+
+
+app.add_middleware(_MaxBodySizeMiddleware)
 
 cors_origins = [o.strip() for o in settings.cors_allowed_origins.split(",") if o.strip()]
 

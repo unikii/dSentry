@@ -42,3 +42,12 @@ def test_invalid_proxy_values_fall_back_to_peer(monkeypatch):
         {"x-forwarded-for": "not-an-ip, also-bad", "x-real-ip": "still-bad"}
     )
     assert _client_ip(request) == "10.0.0.5"
+
+
+def test_public_peer_cannot_spoof_proxy_headers(monkeypatch):
+    monkeypatch.setattr(settings, "trust_proxy_headers", True)
+    request = _request(
+        {"x-forwarded-for": "198.51.100.9", "x-real-ip": "192.0.2.1"},
+        peer="203.0.113.5",
+    )
+    assert _client_ip(request) == "203.0.113.5"

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import hmac
 
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -87,16 +88,17 @@ async def get_current_node(
         "SELECT n.id, n.user_id, n.push_key, n.reg_at, n.last_metrics_push, "
         "n.last_raw_push, u.status AS user_status FROM node n "
         "JOIN users u ON u.id = n.user_id "
-        "WHERE n.push_key = ?",
-        (push_key,),
+        "WHERE n.id = ?",
+        (node_id,),
     )
     row = await node.fetchone()
     if row is None:
         raise HTTPException(status_code=401, detail="Invalid push key")
 
     node_dict = dict(row)
-    if node_dict["id"] != node_id:
-        raise HTTPException(status_code=401, detail="Node ID mismatch")
+    stored_key = node_dict.get("push_key") or ""
+    if not stored_key or not hmac.compare_digest(stored_key, push_key):
+        raise HTTPException(status_code=401, detail="Invalid push key")
     if node_dict.get("user_status", 0) != 0:
         raise HTTPException(status_code=403, detail="Account is disabled")
 

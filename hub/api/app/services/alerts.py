@@ -21,8 +21,9 @@ from app.utils import parse_utc_datetime, stringify_timestamps
 logger = logging.getLogger("dsentry.alert")
 
 # Dedicated bounded executor for outbound Apprise HTTP calls so slow/hanging
-# alert targets can never starve FastAPI's default threadpool.
-_ALERT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dsentry-alert")
+# alert targets can never starve FastAPI's default threadpool. Lazily recreated
+# after lifespan shutdown so ASGI reloads and test suites work cleanly.
+_ALERT_EXECUTOR: ThreadPoolExecutor | None = None
 _ALERT_NOTIFY_TIMEOUT_SECONDS = 15.0
 
 # Caps on Apprise per-URL request timeout / connect timeout parameters.
@@ -61,7 +62,7 @@ ALERT_SCHEMES = {
     "email": set(),
     "generic_webhook": {"json", "jsons"},
     "discord": {"discord"},
-    "telegram": {"telegram", "tgram"},
+    "telegram": {"tgram"},
     "slack": {"slack"},
     "ntfy": {"ntfy", "ntfys"},
     "gotify": {"gotify", "gotifys"},
@@ -98,9 +99,32 @@ _EMAIL_RE = re.compile(
 _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*$")
 
 # Apprise follows HTTP redirects by default and re-sends credentials to the
-# new origin. Alert destinations are user-controlled, so redirects are
-# disabled globally rather than validated after the fact.
-_APPRISE_ASSET = apprise.AppriseAsset(http_redirects=False)
+# new origin, and some plugins write persistent cache files or load external
+# templates. Alert destinations are user-controlled, so lock down the asset.
+_APPRISE_ASSET = apprise.AppriseAsset(
+    http_redirects=False,
+    storage_mode=apprise.PersistentStoreMode.MEMORY,
+    allow_templates=False,
+)
+
+# Query parameters that allow arbitrary file/HTTP loading or disk state in
+# Apprise plugins (e.g., discord/slack/tgram/workflow `template=file://...` or
+# `template=http://...`, ntfy `attach=...`, persistent `store=yes`, `e2ee=yes`).
+_FORBIDDEN_ALERT_PARAMS = {"template", "attach", "store", "e2ee"}
+
+
+def _get_alert_executor() -> ThreadPoolExecutor:
+    global _ALERT_EXECUTOR
+    if _ALERT_EXECUTOR is None:
+        _ALERT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dsentry-alert")
+    return _ALERT_EXECUTOR
+
+
+def shutdown_alert_executor() -> None:
+    global _ALERT_EXECUTOR
+    if _ALERT_EXECUTOR is not None:
+        _ALERT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+        _ALERT_EXECUTOR = None
 
 
 def _apprise_client() -> apprise.Apprise:
@@ -111,7 +135,7 @@ async def _notify_with_timeout(apobj: apprise.Apprise, *, title: str, body: str)
     loop = asyncio.get_running_loop()
     return await asyncio.wait_for(
         loop.run_in_executor(
-            _ALERT_EXECUTOR,
+            _get_alert_executor(),
             lambda: apobj.notify(title=title, body=body),
         ),
         timeout=_ALERT_NOTIFY_TIMEOUT_SECONDS,
@@ -140,11 +164,24 @@ def _validate_alert_target(alert_type: str, alert_target: str) -> str:
             raise ValueError(
                 f"Unsupported URL scheme for {alert_type}; use {allowed or 'a plain value'}"
             )
+        _, _, query_str = target.partition("?")
+        for k, v in parse_qsl(query_str, keep_blank_values=True):
+            kl = k.lower()
+            if kl in _FORBIDDEN_ALERT_PARAMS:
+                raise ValueError(f"Unsupported query parameter for alert target: {k}")
+            if not settings.alert_allow_private_targets:
+                if kl == "verify" and v.strip().lower() not in ("yes", "true", "1", "y", "on"):
+                    raise ValueError("TLS verification cannot be disabled for public alert targets")
+                if alert_type == "generic_webhook" and kl == "method" and v.strip().lower() not in ("post", "put"):
+                    raise ValueError("Generic webhook method must be POST or PUT")
         if alert_type in PRIVATE_TARGET_TYPES:
             # Matrix URLs carry the account credentials in the URL itself, so
             # allow them for that service only.
             _validate_network_target(
-                parsed, host, allow_credentials=(alert_type == "matrix")
+                parsed,
+                host,
+                alert_type=alert_type,
+                allow_credentials=(alert_type == "matrix"),
             )
         return target
 
@@ -156,8 +193,31 @@ def _validate_alert_target(alert_type: str, alert_target: str) -> str:
     raise ValueError(f"{alert_type} target must be a complete Apprise URL")
 
 
+def _is_cloud_ntfy_topic(alert_type: str, parsed, normalized_host: str) -> bool:
+    """Return True for cloud shorthand like `ntfy://my-topic` (no host/port/path)."""
+    if alert_type != "ntfy":
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is not None or parsed.path not in ("", "/"):
+        return False
+    if "." in normalized_host or ":" in normalized_host:
+        return False
+    try:
+        ipaddress.ip_address(normalized_host)
+        return False
+    except ValueError:
+        return True
+
+
 def _validate_network_target(
-    parsed, host: str | None, *, allow_credentials: bool = False
+    parsed,
+    host: str | None,
+    *,
+    alert_type: str = "",
+    allow_credentials: bool = False,
 ) -> None:
     if not host:
         raise ValueError("Alert target must include a hostname")
@@ -170,15 +230,20 @@ def _validate_network_target(
     if normalized_host in PRIVATE_HOSTNAMES or normalized_host.endswith((".localhost", ".local")):
         raise ValueError(_PRIVATE_TARGET_ERROR)
 
+    # Cloud ntfy shorthand (`ntfy://topic`) puts the topic name in the host
+    # slot and always posts to https://ntfy.sh/<topic> rather than resolving
+    # the topic as a hostname.
+    if _is_cloud_ntfy_topic(alert_type, parsed, normalized_host):
+        return
+
     try:
         addresses = socket.getaddrinfo(normalized_host, None)
-    except (OSError, UnicodeError):
-        # Some Apprise URLs (e.g. ntfy://topic) use the host position for a
-        # non-hostname token. If DNS cannot resolve it, Apprise cannot reach a
-        # private address through it either, so leave validation to Apprise.
-        return
+    except (OSError, UnicodeError) as exc:
+        # Fail closed: an unresolvable host on validation can still resolve to
+        # an internal IP during delivery (DNS rebinding / split-horizon).
+        raise ValueError("Alert target hostname could not be resolved") from exc
     if not addresses:
-        return
+        raise ValueError("Alert target hostname could not be resolved")
 
     for info in addresses:
         address_text = info[4][0]
@@ -386,6 +451,11 @@ async def send_event_alerts(
     commit: bool = True,
 ) -> bool:
     """Deliver one event's alerts. Returns False only for a retryable failure."""
+    cursor = await db.execute("SELECT status FROM users WHERE id = ?", (user_id,))
+    user_row = await cursor.fetchone()
+    if user_row is None or user_row["status"] != 0:
+        return True
+
     alerts = await get_enabled_alerts_for_user(db, user_id)
     if not alerts:
         return True
@@ -428,7 +498,7 @@ async def send_event_alerts(
                 logger.warning("Skipping alert id=%s: Apprise rejected target URL", n["id"])
                 continue
         except Exception as e:
-            logger.warning("Skipping alert id=%s: %s", n["id"], e)
+            logger.warning("Skipping alert id=%s: %s", n["id"], type(e).__name__)
             continue
         if len(apobj) > 0:
             deliverable.append((n["id"], n["alert_type"], apobj))
@@ -458,7 +528,7 @@ async def send_event_alerts(
                 alert_type, alert_id, event_type, user_id,
             )
         except Exception as e:
-            logger.error("Failed to send %s alert id=%s: %s", alert_type, alert_id, e)
+            logger.error("Failed to send %s alert id=%s: %s", alert_type, alert_id, type(e).__name__)
 
     if succeeded == 0:
         return False
@@ -549,9 +619,9 @@ async def process_pending_event_alerts(
                 commit=False,
             )
         except Exception as exc:
-            logger.exception("Alert delivery raised for event %s", item["event_id"])
+            logger.error("Alert delivery raised %s for event %s", type(exc).__name__, item["event_id"])
             ok = False
-            item["last_error"] = str(exc)
+            item["last_error"] = type(exc).__name__
 
         if ok:
             await db.execute(
@@ -613,7 +683,7 @@ async def send_test_alert(
             logger.error("Test alert %s: Apprise rejected target URL", alert_id)
             return False
     except Exception as e:
-        logger.error("Test alert failed: %s", e)
+        logger.error("Test alert %s failed to parse target: %s", alert_id, type(e).__name__)
         return False
 
     try:
@@ -630,7 +700,7 @@ async def send_test_alert(
         logger.error("Test alert %s: timed out", alert_id)
         return False
     except Exception as e:
-        logger.error("Test alert failed: %s", e)
+        logger.error("Test alert %s failed: %s", alert_id, type(e).__name__)
         return False
 
 
@@ -656,7 +726,11 @@ def _clamp_timeout(raw: str, default_max: int) -> str:
     return str(default_max)
 
 
-_BLOCKED_APPRISE_PARAMS = {"redirect", "rto", "cto", "retry", "wait", "discovery"}
+_BLOCKED_APPRISE_PARAMS = {
+    "redirect", "rto", "cto", "retry", "wait", "discovery",
+    "template", "attach", "store", "e2ee",
+}
+_SAFE_WEBHOOK_METHODS = {"post", "put"}
 
 
 def _build_apprise_url(alert_type: str, alert_target: str) -> str:
@@ -673,13 +747,30 @@ def _build_apprise_url(alert_type: str, alert_target: str) -> str:
 
         parsed = urlparse(smtp_url)
         # Preserve operator-supplied parameters while encoding the recipient
-        # safely and stripping any case-variant "to" parameter.
-        pairs = [
-            (k, v)
-            for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-            if k.lower() != "to"
-        ]
-        pairs.append(("to", target))
+        # safely and enforcing timeout/retry bounds.
+        rto = str(_DEFAULT_RTO_SECONDS)
+        cto = str(_DEFAULT_CTO_SECONDS)
+        pairs: list[tuple[str, str]] = []
+        for k, v in parse_qsl(parsed.query, keep_blank_values=True):
+            kl = k.lower()
+            if kl == "to":
+                continue
+            if kl == "rto":
+                rto = _clamp_timeout(v, _DEFAULT_RTO_SECONDS)
+                continue
+            if kl == "cto":
+                cto = _clamp_timeout(v, _DEFAULT_CTO_SECONDS)
+                continue
+            if kl in {"retry", "wait", "store"}:
+                continue
+            pairs.append((k, v))
+        pairs.extend([
+            ("to", target),
+            ("rto", rto),
+            ("cto", cto),
+            ("retry", "0"),
+            ("store", "no"),
+        ])
         return urlunparse(parsed._replace(query=urlencode(pairs)))
 
     # Non-email targets are guaranteed to contain "://" after _validate_alert_target.
@@ -700,17 +791,25 @@ def _build_apprise_url(alert_type: str, alert_target: str) -> str:
             continue
         if kl in _BLOCKED_APPRISE_PARAMS:
             continue
+        if not settings.alert_allow_private_targets:
+            if kl == "verify":
+                continue
+            if alert_type == "generic_webhook" and kl == "method" and v.strip().lower() not in _SAFE_WEBHOOK_METHODS:
+                continue
         filtered.append((k, v))
 
     # Enforce security & resource bounds in canonical lowercase (Apprise parses
     # query params case-insensitively, so stripping all case variants above
-    # prevents REDIRECT=yes / rto=999 / retry=50 bypasses).
+    # prevents REDIRECT=yes / template=... / rto=999 / retry=50 bypasses).
     filtered.extend([
         ("redirect", "no"),
         ("rto", rto),
         ("cto", cto),
         ("retry", "0"),
+        ("store", "no"),
     ])
+    if not settings.alert_allow_private_targets:
+        filtered.append(("verify", "yes"))
     if alert_type == "matrix" and not settings.alert_allow_private_targets:
         # Disable Matrix .well-known discovery when private targets are blocked
         # so an external homeserver cannot redirect requests to private IPs.

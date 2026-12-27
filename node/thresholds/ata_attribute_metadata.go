@@ -681,16 +681,16 @@ var AtaMetadata = map[int]AtaAttributeMetadata{
 			// See https://github.com/AnalogJ/scrutiny/issues/522
 			pieces := strings.Fields(rawString)
 			if len(pieces) == 3 {
-				int_pieces := make([]int, len(pieces))
+				intPieces := make([]int64, len(pieces))
 				var err error
 				for i, s := range pieces {
-					int_pieces[i], err = strconv.Atoi(s)
+					intPieces[i], err = strconv.ParseInt(s, 10, 64)
 					if err != nil {
 						return rawValue
 					}
 				}
-				if int_pieces[2] >= int_pieces[1] && int_pieces[1] >= int_pieces[0] {
-					return int64(int_pieces[2])
+				if intPieces[2] >= intPieces[1] && intPieces[1] >= intPieces[0] {
+					return intPieces[2]
 				}
 			}
 			return rawValue
